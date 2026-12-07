@@ -1,9 +1,7 @@
 from pathlib import Path
 
-from src.image_enhancement.text_mask import (
-    create_text_mask_from_regions,
-    overlay_text_mask,
-)
+import cv2
+
 from src.image_enhancement.text_region import (
     detect_text_regions,
 )
@@ -13,7 +11,7 @@ from src.image_enhancement.utils import (
 )
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 INPUT_PATH = (
     PROJECT_ROOT
@@ -28,7 +26,7 @@ OUTPUT_PATH = (
     / "data"
     / "processed"
     / "image_enhancement"
-    / "text_mask_debug.png"
+    / "text_regions_debug.png"
 )
 
 
@@ -41,16 +39,40 @@ def main() -> None:
         image
     )
 
-    text_mask = create_text_mask_from_regions(
-        image,
-        regions,
-        padding=6,
-    )
+    debug_image = image.copy()
 
-    debug_image = overlay_text_mask(
-        image,
-        text_mask,
-    )
+    for index, (
+        x,
+        y,
+        width,
+        height,
+    ) in enumerate(
+        regions,
+        start=1,
+    ):
+        cv2.rectangle(
+            debug_image,
+            (x, y),
+            (
+                x + width,
+                y + height,
+            ),
+            (0, 0, 255),
+            2,
+        )
+
+        cv2.putText(
+            debug_image,
+            str(index),
+            (
+                x,
+                max(15, y - 5),
+            ),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 0, 255),
+            1,
+        )
 
     OUTPUT_PATH.parent.mkdir(
         parents=True,
@@ -63,7 +85,7 @@ def main() -> None:
     )
 
     print(
-        f"Detected text regions: {len(regions)}"
+        f"Detected {len(regions)} text regions."
     )
 
     print(

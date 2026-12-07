@@ -54,3 +54,7 @@ experiments/**/checkpoints/
 *.ckpt
 # Claude çıktıları (kişisel dosyalar)
 Claude outputs/
+# Çalışma zamanı çıktıları
+logs/
+outputs/*
+!outputs/.gitkeep

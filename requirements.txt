@@ -9,7 +9,6 @@ gunicorn
 numpy
 opencv-python-headless
 PyYAML
-opencv-python
 Pillow
 matplotlib
 scikit-image
