@@ -8,7 +8,7 @@ import yaml
 from src.image_enhancement.preprocess import preprocess_image
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 INPUT_PATH = ROOT / "data" / "test_images" / "leke7.jpg"
 BASE_CONFIG_PATH = ROOT / "configs" / "image_enhancement.yaml"

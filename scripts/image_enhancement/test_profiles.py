@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from scripts.process_uploaded_image import (
+from scripts.image_enhancement.process_uploaded_image import (
     process_uploaded_image,
 )
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def main() -> None:
