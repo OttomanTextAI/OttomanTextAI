@@ -1,0 +1,4 @@
+# Simplification evaluation metrics (src/common/metrics.py)
+sacrebleu==2.6.0
+bert-score==0.3.13
+wandb==0.31.3

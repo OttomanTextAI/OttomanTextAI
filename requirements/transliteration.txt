@@ -16,6 +16,8 @@ PyYAML>=6.0,<7.0
 # Transliteration evaluation metrics
 jiwer==4.0.0
 sacrebleu==2.6.0
+bert-score==0.3.13
+wandb==0.31.3
 
 # Testing
 pytest==9.1.1
