@@ -9,7 +9,6 @@ değil, yanında kullanılır — çevriyazı/sadeleştirme çıktısı tam stri
 
 from sacrebleu import CHRF
 from bert_score import score as bert_score
-import wandb
 
 BERT_MODEL = "dbmdz/bert-base-turkish-cased"
 
@@ -74,16 +73,3 @@ def evaluate_text_generation(references: list[str], hypotheses: list[str]) -> di
     print(f"BERTScore F1: {result['bertscore_f1']:.4f}")
 
     return result
-
-
-def log_to_wandb(result: dict, project: str, run_name: str | None = None) -> None:
-    """
-    evaluate_text_generation() çıktısını W&B'ye tek bir run olarak loglar.
-
-    Not: Henüz `wandb login` yapılmadıysa bu fonksiyon hata verir (API key gerekir).
-    Hesap aktif olduğunda terminalde `wandb login <API key>` çalıştırman yeterli,
-    bu kodda değişiklik gerekmiyor.
-    """
-    wandb.init(project=project, name=run_name, config={"bert_model": BERT_MODEL})
-    wandb.log(result)
-    wandb.finish()
