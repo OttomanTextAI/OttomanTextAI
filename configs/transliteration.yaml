@@ -40,8 +40,8 @@ transcription_scheme:
     - "Aynı sözcük veri setinin tamamında tek biçimde yazılmalıdır."
 
 model:
-  base_model: google/mt5-small
-  tokenizer: google/mt5-small
+  base_model: google/byt5-small
+  tokenizer: google/byt5-small
   architecture: encoder_decoder
   task_prefix: "Osmanlıca metni Latin harflerine aktar: "
 
