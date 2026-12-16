@@ -124,11 +124,14 @@ if (authToken) {
         .catch(() => {});
 }
 
+// Metin VE çift/tek tırnaklı öznitelik bağlamı için güvenli (bkz. Y1).
 function escapeHtml(text) {
-    return (text || '')
+    return (text === null || text === undefined ? '' : String(text))
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 // Supabase'in imzalı linkleri farklı bir origin'den geldiği için tarayıcı
@@ -217,7 +220,7 @@ function renderDocumentsList() {
 
     if (docs.length === 0) {
         const emptyMessage = currentTypeFilter
-            ? `"${currentTypeFilter}" türünde bir belge bulunamadı.`
+            ? `"${escapeHtml(currentTypeFilter)}" türünde bir belge bulunamadı.`
             : (query ? 'Aramanızla eşleşen bir belge bulunamadı.' : 'Henüz kaydedilmiş bir belge bulunmuyor. Ana sayfada bir çeviri yapıp kaydettiğinizde burada listelenecektir.');
         documentsList.innerHTML = `<p style="color: var(--color-text-muted);">${emptyMessage}</p>`;
         docsPagination.innerHTML = '';
@@ -235,20 +238,20 @@ function renderDocumentsList() {
     documentsList.style.gap = '1.4rem';
 
     documentsList.innerHTML = pageDocs.map(doc => `
-        <div class="doc-card" data-doc-id="${doc.id}" title="${escapeHtml(doc.summary || doc.filename)}">
+        <div class="doc-card" data-doc-id="${escapeHtml(doc.id)}" title="${escapeHtml(doc.summary || doc.filename)}">
             <div class="doc-card-thumb-wrap" style="position:relative; width:100%; aspect-ratio:3/4; border-radius:var(--radius-sm); overflow:hidden; background:var(--bg-input); border:1px solid var(--color-border); display:flex; align-items:center; justify-content:center;">
                 ${doc.document_type ? `<span class="doc-card-type-badge">${escapeHtml(doc.document_type)}</span>` : ''}
                 ${doc.thumbnail_url
-                    ? `<img src="${doc.thumbnail_url}" alt="${escapeHtml(doc.filename)}" style="width:100%; height:100%; object-fit:cover;">`
+                    ? `<img src="${escapeHtml(doc.thumbnail_url)}" alt="${escapeHtml(doc.filename)}" style="width:100%; height:100%; object-fit:cover;">`
                     : `<span style="font-size:2.6rem;">📄</span>`}
             </div>
             <div style="font-size:0.82rem; font-weight:600; margin-top:0.5rem; text-align:center; word-break:break-word;">${escapeHtml(doc.title || doc.filename)}</div>
             <div style="font-size:0.7rem; color:var(--color-text-muted); text-align:center; margin-top:0.15rem;">${new Date(doc.uploaded_at).toLocaleDateString('tr-TR')}</div>
             <div style="display:flex; justify-content:center; gap:0.3rem; margin-top:0.4rem;">
-                <button type="button" class="tool-btn doc-view-btn" data-doc-id="${doc.id}" title="Görüntüle" style="width:24px; height:24px; font-size:0.72rem;">👁️</button>
-                <button type="button" class="tool-btn doc-rename-btn" data-doc-id="${doc.id}" data-doc-name="${escapeHtml(doc.filename)}" title="Adını değiştir" style="width:24px; height:24px; font-size:0.72rem;">✏️</button>
-                <button type="button" class="tool-btn doc-download-btn" data-doc-id="${doc.id}" title="İndir" style="width:24px; height:24px; font-size:0.72rem;" ${doc.download_url ? '' : 'disabled'}>⬇️</button>
-                <button type="button" class="tool-btn doc-delete-btn" data-doc-id="${doc.id}" data-doc-name="${escapeHtml(doc.title || doc.filename)}" title="Sil" style="width:24px; height:24px; font-size:0.72rem;">🗑️</button>
+                <button type="button" class="tool-btn doc-view-btn" data-doc-id="${escapeHtml(doc.id)}" title="Görüntüle" style="width:24px; height:24px; font-size:0.72rem;">👁️</button>
+                <button type="button" class="tool-btn doc-rename-btn" data-doc-id="${escapeHtml(doc.id)}" data-doc-name="${escapeHtml(doc.filename)}" title="Adını değiştir" style="width:24px; height:24px; font-size:0.72rem;">✏️</button>
+                <button type="button" class="tool-btn doc-download-btn" data-doc-id="${escapeHtml(doc.id)}" title="İndir" style="width:24px; height:24px; font-size:0.72rem;" ${doc.download_url ? '' : 'disabled'}>⬇️</button>
+                <button type="button" class="tool-btn doc-delete-btn" data-doc-id="${escapeHtml(doc.id)}" data-doc-name="${escapeHtml(doc.title || doc.filename)}" title="Sil" style="width:24px; height:24px; font-size:0.72rem;">🗑️</button>
             </div>
         </div>
     `).join('');
@@ -355,7 +358,7 @@ function _renderDocDetailImageCol(doc, extraHtml) {
         <div class="doc-detail-image-col">
             <div class="doc-detail-image-frame">
                 ${doc && doc.thumbnail_url
-                    ? `<img src="${doc.thumbnail_url}" alt="${escapeHtml(doc.filename)}">`
+                    ? `<img src="${escapeHtml(doc.thumbnail_url)}" alt="${escapeHtml(doc.filename)}">`
                     : `<span style="font-size:4rem;">📄</span>`}
             </div>
             ${doc ? `

@@ -93,10 +93,14 @@ const sozlukResults = document.getElementById('sozlukResults');
 const sozlukCount = document.getElementById('sozlukCount');
 const sozlukRefreshBtn = document.getElementById('sozlukRefreshBtn');
 
+// Metin VE çift/tek tırnaklı öznitelik bağlamı için güvenli (bkz. Y1).
 function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    return (str === null || str === undefined ? '' : String(str))
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 // Bazı tanımlar "1.devlet. 2.talih. 3.mevki." gibi birden fazla numaralı
@@ -240,8 +244,13 @@ let currentSearchQuery = null;
 function highlightAndEscape(text) {
     const escaped = escapeHtml(text);
     if (!currentSearchQuery) return escaped;
-    const re = new RegExp('(' + escapeRegExp(currentSearchQuery) + ')', 'gi');
-    return escaped.replace(re, '<mark class="sozluk-highlight">$1</mark>');
+    // Sorgu da aynı şekilde kaçışlanır (örn. "Allah'ın" -> "Allah&#39;ın");
+    // &...; varlıkları olduğu gibi atlanır, <mark> hiçbir zaman bir varlığın
+    // ortasına girmez.
+    const re = new RegExp('(&[#a-zA-Z0-9]+;)|(' + escapeRegExp(escapeHtml(currentSearchQuery)) + ')', 'gi');
+    return escaped.replace(re, (whole, entity, hit) => (
+        entity !== undefined ? entity : `<mark class="sozluk-highlight">${hit}</mark>`
+    ));
 }
 
 function renderSensesHtml(word, definition) {
