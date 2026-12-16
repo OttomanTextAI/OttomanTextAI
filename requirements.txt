@@ -24,3 +24,6 @@ pyjwt
 flask-bcrypt
 supabase
 psycopg[binary]
+Flask-Limiter>=3.8,<4
+# Yalnızca RATE_LIMIT_STORAGE_URI=redis://... kullanılırsa gerekir.
+redis

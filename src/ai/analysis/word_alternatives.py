@@ -260,8 +260,8 @@ class WordAlternativesGenerator:
 
             if not has_usable_result(result):
                 print(
-                    "[WORD ALTERNATIVES] Retry returned unusable result:",
-                    repr(retry_text),
+                    "[WORD ALTERNATIVES] Retry returned unusable result chars:",
+                    len(retry_text),
                     flush=True,
                 )
                 result = {}

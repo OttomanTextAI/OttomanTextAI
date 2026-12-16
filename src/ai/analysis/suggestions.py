@@ -222,8 +222,8 @@ class AISuggestionGenerator:
 
             if not has_usable_result(result):
                 print(
-                    "[AI SUGGESTIONS] Retry returned unusable result:",
-                    repr(retry_text),
+                    "[AI SUGGESTIONS] Retry returned unusable result chars:",
+                    len(retry_text),
                     flush=True,
                 )
                 result = {}

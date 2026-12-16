@@ -93,9 +93,146 @@ function restoreTranslationState() {
     // backend'de yaşıyor.
     const API_BASE_URL = 'https://ottoman-text-ai.onrender.com';
 
+    // <session-auth> (tests/frontend/fetch_auth.test.mjs bu bölümü okuyup test eder)
+    // --- Üye / misafir oturumu ---
+    // AI ve çeviri uç noktaları üye veya misafir oturumu ister. Authorization
+    // başlığı YALNIZCA API_BASE_URL'nin origin'ine ve aşağıdaki yollara
+    // eklenir; başka hiçbir adrese token gönderilmez.
+    const API_ORIGIN = new URL(API_BASE_URL).origin;
+    const MEMBER_OR_GUEST_PATHS = new Set([
+        '/api/enhance',
+        '/api/translate',
+        '/api/assistant',
+        '/api/assistant/external',
+        '/api/word-alternatives',
+        '/api/entity-info',
+        '/api/ai/suggestions',
+        '/api/ai/review-suggestion',
+        '/api/ai/analyze-selection',
+        '/api/ai/entity-filter',
+        '/api/ai/research-suggestions',
+        '/api/ai/suggested-questions',
+        '/api/ai/index-document',
+        '/api/ai/predictions',
+        '/api/ai/five-w-one-h',
+        '/api/ai/ask'
+    ]);
+    const GUEST_TOKEN_STORAGE_KEY = 'guest_token';
+    // Süresi dolmaya bu kadar kala yenisi alınır.
+    const GUEST_TOKEN_RENEW_MARGIN_MS = 5 * 60 * 1000;
+    let guestTokenRequest = null;
+
+    function needsSessionAuth(url) {
+        try {
+            const parsed = new URL(url, window.location.href);
+            return parsed.origin === API_ORIGIN && MEMBER_OR_GUEST_PATHS.has(parsed.pathname);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function readStoredGuestToken() {
+        try {
+            const stored = JSON.parse(localStorage.getItem(GUEST_TOKEN_STORAGE_KEY) || 'null');
+            if (stored && typeof stored.token === 'string' && typeof stored.expiresAt === 'number'
+                && stored.expiresAt - GUEST_TOKEN_RENEW_MARGIN_MS > Date.now()) {
+                return stored.token;
+            }
+        } catch (e) { /* bozuk kayıt: yenisi alınır */ }
+        return null;
+    }
+
+    function forgetGuestToken(token) {
+        // Başka bir istek bu arada yenisini kaydettiyse onu silme.
+        try {
+            const stored = JSON.parse(localStorage.getItem(GUEST_TOKEN_STORAGE_KEY) || 'null');
+            if (!stored || stored.token === token) localStorage.removeItem(GUEST_TOKEN_STORAGE_KEY);
+        } catch (e) {
+            localStorage.removeItem(GUEST_TOKEN_STORAGE_KEY);
+        }
+    }
+
+    async function requestGuestToken() {
+        const res = await fetchRaw(`${API_BASE_URL}/api/auth/guest`, { method: 'POST' }, 45000);
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (!data || typeof data.token !== 'string' || typeof data.expires_in !== 'number') return null;
+        // Süre istemci saatine göre tutulur (saat farkından etkilenmez).
+        localStorage.setItem(GUEST_TOKEN_STORAGE_KEY, JSON.stringify({
+            token: data.token,
+            expiresAt: Date.now() + data.expires_in * 1000
+        }));
+        return data.token;
+    }
+
+    // Eş zamanlı çağrılar aynı token isteğini paylaşır. Token alınamazsa
+    // null döner; istek token'sız gider (geçiş modunda sunucu kabul eder).
+    async function getGuestToken() {
+        const cached = readStoredGuestToken();
+        if (cached) return cached;
+        if (!guestTokenRequest) {
+            guestTokenRequest = requestGuestToken()
+                .catch(() => null)
+                .finally(() => { guestTokenRequest = null; });
+        }
+        return guestTokenRequest;
+    }
+
+    async function authErrorCode(res) {
+        if (res.status !== 401) return null;
+        try {
+            const data = await res.clone().json();
+            return data && typeof data.code === 'string' ? data.code : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function handleExpiredMemberSession(sentToken) {
+        // Yalnızca hâlâ aynı oturum açıksa: paralel isteklerde tek uyarı.
+        if (state.authToken !== sentToken) return;
+        clearAuthSession();
+        alert('Oturumunuzun süresi doldu veya oturum geçersiz. Üye olarak devam etmek için tekrar giriş yapın.');
+    }
+
     // Fetch wrapper with a timeout, so slow/sleeping backends fail with a
     // clear message instead of leaving the UI stuck on "işleniyor..." forever.
+    // AI/çeviri isteklerine üye token'ı, yoksa misafir token'ı eklenir.
     async function fetchWithTimeout(url, options = {}, timeoutMs = 45000) {
+        if (!needsSessionAuth(url)) return fetchRaw(url, options, timeoutMs);
+
+        const headers = new Headers(options.headers || {});
+        if (headers.has('Authorization')) return fetchRaw(url, options, timeoutMs);
+
+        const memberToken = state.authToken;
+        if (memberToken) {
+            // Geçersiz üye oturumu sessizce misafire düşürülmez.
+            headers.set('Authorization', `Bearer ${memberToken}`);
+            const res = await fetchRaw(url, { ...options, headers }, timeoutMs);
+            const code = await authErrorCode(res);
+            if (code && code.startsWith('member_')) handleExpiredMemberSession(memberToken);
+            return res;
+        }
+
+        const sendAsGuest = (token) => {
+            const guestHeaders = new Headers(headers);
+            if (token) guestHeaders.set('Authorization', `Bearer ${token}`);
+            return fetchRaw(url, { ...options, headers: guestHeaders }, timeoutMs);
+        };
+
+        const guestToken = await getGuestToken();
+        const res = await sendAsGuest(guestToken);
+        const code = await authErrorCode(res);
+        if (!code || !(code.startsWith('guest_token') || code === 'token_invalid')) return res;
+
+        // En fazla bir kez: yeni misafir token'ı ile tekrar dene.
+        if (guestToken) forgetGuestToken(guestToken);
+        const freshToken = await getGuestToken();
+        if (!freshToken || freshToken === guestToken) return res;
+        return sendAsGuest(freshToken);
+    }
+
+    async function fetchRaw(url, options = {}, timeoutMs = 45000) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
@@ -109,6 +246,7 @@ function restoreTranslationState() {
             clearTimeout(timer);
         }
     }
+    // </session-auth>
 
     // --- DOM Elements ---
     const dropZone = document.getElementById('dropZone');
@@ -6951,7 +7089,13 @@ async function runAiEntityFilter() {
         const response = await fetchWithTimeout(
             'https://ottoman-text-ai.onrender.com/api/ai/entity-filter',
             {
-                method: 'GET'
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    document_text: state.transText
+                })
             },
             45000
         );

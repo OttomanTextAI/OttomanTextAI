@@ -268,8 +268,8 @@ class SelectedTextAnalyzer:
                 flush=True,
             )
             print(
-                "[SELECTED TEXT] Retry response:",
-                repr(retry_text),
+                "[SELECTED TEXT] Retry response chars:",
+                len(retry_text),
                 flush=True,
             )
 

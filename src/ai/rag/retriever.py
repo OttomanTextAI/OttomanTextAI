@@ -95,7 +95,7 @@ class DocumentRetriever:
 
         print(
             "[RAG QUERY]",
-            repr(query.strip()),
+            f"chars={len(query.strip())}",
             flush=True,
         )
 
@@ -113,7 +113,7 @@ class DocumentRetriever:
                 f"[RAG RETRIEVAL] "
                 f"chunk={result.chunk.chunk_id} "
                 f"score={result.score:.4f} "
-                f"text={result.chunk.text[:150]!r}",
+                f"chars={len(result.chunk.text)}",
                 flush=True,
             )
 

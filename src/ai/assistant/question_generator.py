@@ -129,8 +129,8 @@ class DocumentQuestionGenerator:
         ).strip()
 
         print(
-            "[AI QUESTIONS RAW RESPONSE]",
-            repr(response_text),
+            "[AI QUESTIONS RAW RESPONSE] chars:",
+            len(response_text),
             flush=True,
         )
 
@@ -191,8 +191,8 @@ class DocumentQuestionGenerator:
             ).strip()
 
             print(
-                "[AI QUESTIONS RETRY RESPONSE]",
-                repr(retry_text),
+                "[AI QUESTIONS RETRY RESPONSE] chars:",
+                len(retry_text),
                 flush=True,
             )
 
@@ -236,8 +236,8 @@ class DocumentQuestionGenerator:
                 break
 
         print(
-            "[AI QUESTIONS FINAL]",
-            cleaned_questions,
+            "[AI QUESTIONS FINAL] count:",
+            len(cleaned_questions),
             flush=True,
         )
 

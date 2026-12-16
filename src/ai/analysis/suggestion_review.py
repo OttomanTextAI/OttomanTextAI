@@ -184,8 +184,8 @@ class SuggestionReviewer:
         )
 
         print(
-            "[SUGGESTION REVIEW] Raw response:",
-            repr(answer_text),
+            "[SUGGESTION REVIEW] Raw response chars:",
+            len(answer_text),
             flush=True,
         )
 
@@ -236,8 +236,8 @@ class SuggestionReviewer:
             )
 
             print(
-                "[SUGGESTION REVIEW] Retry raw response:",
-                repr(retry_text),
+                "[SUGGESTION REVIEW] Retry raw response chars:",
+                len(retry_text),
                 flush=True,
             )
 

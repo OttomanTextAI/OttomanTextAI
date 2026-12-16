@@ -1,9 +1,9 @@
 import base64
 import hashlib
 import json
+import math
 import os
 import re
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
@@ -25,13 +25,52 @@ import cv2
 import numpy as np
 import requests
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, g, jsonify, request, send_file
 from flask_cors import CORS
 from werkzeug.exceptions import RequestEntityTooLarge
 import openai
 from openai import OpenAI
 
 from src.common.config import load_yaml_config
+from src.common.access import (
+    KIND_GUEST,
+    AccessTokenError,
+    decode_guest_token,
+    decode_member_token,
+    guest_signing_key,
+    issue_guest_token,
+    secret_problems,
+    secret_usable,
+    token_kind,
+)
+from src.common.rate_limits import (
+    COST_DOC_AI,
+    COST_ENHANCE,
+    COST_ENV_PREFIX,
+    COST_SHORT_AI,
+    COST_TRANSLATE,
+    ProxyHeaderProbe,
+    QuotaGuard,
+    QuotaUnavailableError,
+    build_limiter,
+    configure_trusted_proxy,
+    describe_proxy_headers,
+    hash_identifier,
+    limit_disabled,
+    limit_value,
+    proxy_probe_enabled,
+    storage_scheme,
+    storage_uri,
+)
+from limits import parse_many
+from src.common.errors import (
+    error_id as error_reference,
+    log_error,
+    safe_api_fields,
+    safe_error_details,
+    safe_error_summary,
+    safe_traceback,
+)
 from src.image_enhancement.enhance import enhance_image
 import jwt
 from datetime import datetime, timedelta
@@ -39,6 +78,12 @@ import uuid
 from functools import wraps
 
 from src.ai.rag.retriever import DocumentRetriever
+from src.ai.rag.embeddings import DEFAULT_EMBEDDING_MODEL
+from src.ai.rag.retriever_cache import (
+    RagIndexBusyError,
+    RetrieverCache,
+    normalize_document_text,
+)
 from src.ai.assistant.qa import DocumentQA
 from src.ai.analysis.selected_text import SelectedTextAnalyzer
 from src.ai.analysis.suggestions import AISuggestionGenerator
@@ -78,8 +123,92 @@ else:
 ALLOWED_DOCUMENT_EXTENSIONS = {"pdf", "doc", "docx", "txt", "jpg", "jpeg", "png", "webp"}
 DOCUMENTS_BUCKET = "documents"
 AVATARS_BUCKET = "avatars"
-document_retriever = None
-document_qa = None
+
+# --- RAG index isolation -------------------------------------------------
+# There is intentionally NO global "current document". Every RAG request
+# carries its own document text and is answered from an index built for
+# exactly that text (see src/ai/rag/retriever_cache.py). Missing or
+# invalid text never falls back to a previously indexed document.
+RAG_CHUNK_SIZE = 1000
+RAG_CHUNK_OVERLAP = 200
+
+# Upper bound for a document's text in RAG requests. /api/translate is
+# capped at max_tokens=12000 per model call (configs/llm.yaml) and the
+# split-image strategy merges at most two such calls, so the translated
+# text is at most ~24k tokens, i.e. roughly 100k characters of Turkish.
+# 200k characters leaves ~2x headroom so no existing long document is
+# rejected, while keeping one index at ~250 chunks, a single embeddings
+# request well below the provider's per-request input limits.
+RAG_MAX_DOCUMENT_CHARS = int(os.getenv("RAG_MAX_DOCUMENT_CHARS", "200000"))
+
+rag_retriever_cache = RetrieverCache(
+    retriever_factory=lambda: DocumentRetriever(
+        chunk_size=RAG_CHUNK_SIZE,
+        overlap=RAG_CHUNK_OVERLAP,
+    ),
+    embedding_model=DEFAULT_EMBEDDING_MODEL,
+    chunk_size=RAG_CHUNK_SIZE,
+    overlap=RAG_CHUNK_OVERLAP,
+    max_entries=int(os.getenv("RAG_CACHE_MAX_ENTRIES", "32")),
+    ttl_seconds=float(os.getenv("RAG_CACHE_TTL_SECONDS", "1800")),
+    # Memory is ~52 KB per cached chunk (1536-dim float lists, measured),
+    # so 1500 chunks caps the cache at roughly 80 MB per worker. A
+    # 200k-char document is ~256 chunks, so ~5 maximum-size documents
+    # (or many typical ones) fit; larger documents are served uncached.
+    max_total_chunks=int(os.getenv("RAG_CACHE_MAX_TOTAL_CHUNKS", "1500")),
+    # Each build holds a whole embeddings response (~37 MB transient for
+    # a maximum-size document): at most this many builds per worker, and
+    # no request waits longer than RAG_BUILD_WAIT_SECONDS for a slot.
+    max_concurrent_builds=int(os.getenv("RAG_MAX_CONCURRENT_BUILDS", "2")),
+    build_wait_seconds=float(os.getenv("RAG_BUILD_WAIT_SECONDS", "20")),
+)
+
+RAG_NO_DOCUMENT_REPLY = (
+    "Belge hakkında yardımcı olabilmem için "
+    "önce bir belgenin işlenmesi gerekiyor."
+)
+RAG_DOCUMENT_TOO_LONG_ERROR = (
+    "Belge metni çok uzun "
+    f"(en fazla {RAG_MAX_DOCUMENT_CHARS} karakter)."
+)
+
+
+def _request_document_text(data, field="document_text"):
+    """Document text from this request only; "" if missing or not a string."""
+    if not isinstance(data, dict):
+        return ""
+
+    return normalize_document_text(data.get(field))
+
+
+def _get_rag_retriever(document_text, wait_seconds=None):
+    """
+    Indexed retriever for exactly this text (cached per worker).
+    Callers must check emptiness and length first. Raises
+    RagIndexBusyError when no indexing slot is free in time.
+    """
+    return rag_retriever_cache.get_or_build(document_text, wait_seconds=wait_seconds)
+
+
+def _rag_busy_response():
+    response = jsonify(
+        {
+            "error": (
+                "Belge şu anda yoğunluk nedeniyle hazırlanamıyor. "
+                "Lütfen birkaç saniye sonra tekrar deneyin."
+            ),
+            "code": "rag_busy",
+        }
+    )
+    response.status_code = 503
+    response.headers["Retry-After"] = "5"
+    return response
+
+
+def _new_document_qa(retriever, model):
+    # A fresh DocumentQA per request: it may switch self.model on
+    # fallback, and that must never carry over to other users.
+    return DocumentQA(retriever=retriever, model=model)
 
 # Osmanlıca sözlük (bkz. /api/dictionary/search) — 29k kelime, uygulama
 # başlarken bir kez belleğe okunuyor; her istekte diskten okunmuyor. Basit
@@ -122,7 +251,12 @@ ALLOWED_ORIGINS = [
     "http://localhost:8000",
     "http://127.0.0.1:8000",
 ]
-CORS(app, resources={r"/api/*": {"origins": ALLOWED_ORIGINS}})
+CORS(
+    app,
+    resources={r"/api/*": {"origins": ALLOWED_ORIGINS}},
+    # Lets the frontend read how long to wait after a 429.
+    expose_headers=["Retry-After"],
+)
 
 # A phone-camera photo can be tens of MB. Without a cap, a very large
 # upload can run enhance_image() long/heavy enough to hit the gunicorn
@@ -139,6 +273,573 @@ def handle_request_entity_too_large(error):
             "error": "Yüklenen dosya çok büyük (limit: 20MB)."
         }
     ), 413
+
+
+# --- Member / guest access control ---------------------------------------
+# Members use the login JWT; guests use a short-lived token from
+# POST /api/auth/guest (see src/common/access.py). Both travel in the
+# "Authorization: Bearer" header (no cookies, so GitHub Pages -> Render
+# cross-origin requests need no credentials mode).
+#
+# A member token that is expired, revoked or invalid is rejected with
+# 401: it never silently becomes guest access.
+#
+# GUEST_TOKEN_REQUIRED=false (default, rollout mode): a request with NO
+# Authorization header is still served as "anonymous". Any token that is
+# sent must be valid. Set it to true once the frontend sends tokens.
+
+_SECRET_PROBLEM_TEXT = {
+    "missing": "tanımlı değil veya boş",
+    "placeholder": "örnek/varsayılan bir değer",
+    "low_variety": "çok az farklı karakter içeriyor",
+    "short": "en az 32 bayt olmalı",
+    "surrounding_whitespace": "başında/sonunda boşluk var",
+}
+
+
+def _report_secret_config():
+    """Startup check of the signing keys. Values are never printed."""
+    member_problems = secret_problems(os.getenv("JWT_SECRET_KEY"))
+
+    if not secret_usable(os.getenv("JWT_SECRET_KEY")):
+        print(
+            "[startup] HATA: JWT_SECRET_KEY kullanılamaz ("
+            + ", ".join(_SECRET_PROBLEM_TEXT[p] for p in member_problems)
+            + ") — üye girişi ve misafir oturumu 503 ile kapalı kalacak.",
+            flush=True,
+        )
+    elif member_problems:
+        print(
+            "[startup] UYARI: JWT_SECRET_KEY zayıf ("
+            + ", ".join(_SECRET_PROBLEM_TEXT[p] for p in member_problems)
+            + "). Mevcut oturumlar bozulmasın diye kullanılıyor; "
+            "güçlü bir anahtarla değiştirilmesi önerilir.",
+            flush=True,
+        )
+
+    guest_secret = os.getenv("GUEST_TOKEN_SECRET")
+    if guest_secret:
+        guest_problems = secret_problems(guest_secret)
+        if guest_secret == os.getenv("JWT_SECRET_KEY"):
+            guest_problems.append("same_as_member")
+        if guest_problems:
+            print(
+                "[startup] UYARI: GUEST_TOKEN_SECRET kullanılmıyor ("
+                + ", ".join(
+                    _SECRET_PROBLEM_TEXT.get(p, "JWT_SECRET_KEY ile aynı")
+                    for p in guest_problems
+                )
+                + "); misafir anahtarı JWT_SECRET_KEY'den türetiliyor.",
+                flush=True,
+            )
+
+
+_report_secret_config()
+
+
+def _guest_token_required():
+    value = os.getenv("GUEST_TOKEN_REQUIRED", "false")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _guest_signing_key():
+    return guest_signing_key(
+        os.getenv("JWT_SECRET_KEY"),
+        os.getenv("GUEST_TOKEN_SECRET"),
+    )
+
+
+# --- Rate limiting (see src/common/rate_limits.py) -------------------------
+# Client IP: TRUSTED_PROXY_COUNT is unset by default, so the IP is NOT
+# verified, no forwarding header is trusted and every IP-keyed limit uses
+# one shared total ("ip:unverified"). The system is not fully protected
+# until the Render proxy chain is verified and TRUSTED_PROXY_COUNT is set.
+TRUSTED_PROXY_COUNT, PROXY_IP_VERIFIED = configure_trusted_proxy(
+    app, os.getenv("TRUSTED_PROXY_COUNT")
+)
+
+
+def _client_ip():
+    # Real client only when PROXY_IP_VERIFIED; otherwise possibly the
+    # last proxy's address. Never logged.
+    return request.remote_addr or "unknown"
+
+
+def _ip_rate_key():
+    if not PROXY_IP_VERIFIED:
+        return "ip:unverified"
+    return "ip:" + hash_identifier(_client_ip())
+
+
+# Default storage memory:// -> counters are PER WORKER (N workers ->
+# limits effectively N times higher) and reset on restart / deploy /
+# instance sleep. RATE_LIMIT_STORAGE_URI=redis://... shares them; if Redis
+# is unreachable the same limits apply per worker until it recovers.
+limiter = build_limiter(app, key_func=_ip_rate_key)
+
+# Pre-execution reservation for the cost classes, guest issuance and the
+# manually counted limits (see QuotaGuard). Uses the limiter's storage,
+# falls back to per-worker memory if that storage fails.
+quota_guard = QuotaGuard(primary_provider=lambda: limiter.limiter)
+
+print(
+    "[startup] Rate limiting: "
+    f"{'açık' if limiter.enabled else 'KAPALI'}, "
+    f"depolama={storage_scheme(storage_uri())}"
+    f"{' (worker başına sayaç)' if storage_scheme(storage_uri()) == 'memory' else ''}, "
+    + (
+        f"istemci IP doğrulandı (TRUSTED_PROXY_COUNT={TRUSTED_PROXY_COUNT})."
+        if PROXY_IP_VERIFIED
+        else "istemci IP DOĞRULANMADI — IP limitleri ortak toplam kota olarak "
+        "çalışıyor; sistem tam korumalı değil."
+    ),
+    flush=True,
+)
+
+_proxy_header_probe = ProxyHeaderProbe(limit=20)
+
+
+@app.before_request
+def _probe_proxy_headers():
+    # Off by default (PROXY_HEADER_PROBE). Logs only the header SHAPE
+    # (counts, address classes): never raw addresses or header values.
+    if not proxy_probe_enabled() or not _proxy_header_probe.should_log():
+        return None
+
+    original = request.environ.get("werkzeug.proxy_fix.orig", {})
+    print(
+        "[proxy-probe] "
+        + describe_proxy_headers(
+            original.get("REMOTE_ADDR", request.remote_addr),
+            request.headers,
+            os.getenv("PROXY_PROBE_EXPECTED_IP"),
+        ),
+        flush=True,
+    )
+    return None
+
+
+def _principal_kind():
+    return (getattr(g, "principal", None) or {}).get("kind")
+
+
+def _is_member():
+    return _principal_kind() == "member"
+
+
+def _principal_rate_key():
+    return getattr(g, "rate_limit_key", None) or ("anon:" + _ip_rate_key())
+
+
+def _system_rate_key():
+    return "system"
+
+
+_RATE_LIMIT_MESSAGES = {
+    COST_TRANSLATE: "Çeviri için istek sınırına ulaşıldı.",
+    COST_ENHANCE: "Görüntü iyileştirme için istek sınırına ulaşıldı.",
+    COST_DOC_AI: "Belge asistanı ve analiz araçları için istek sınırına ulaşıldı.",
+    COST_SHORT_AI: "Kelime ve seçili metin araçları için istek sınırına ulaşıldı.",
+    "auth-failure": "Çok fazla geçersiz oturum isteği gönderildi.",
+    "guest-issue": "Çok fazla misafir oturumu başlatıldı.",
+    "login": "Çok fazla giriş denemesi yapıldı.",
+    "register": "Çok fazla kayıt denemesi yapıldı.",
+    "contact": "Çok fazla mesaj gönderildi.",
+    "dictionary": "Sözlükte çok fazla arama yapıldı.",
+    "member": "Çok fazla istek gönderildi.",
+}
+_AI_COST_CLASSES = set(COST_ENV_PREFIX)
+
+
+def _human_wait(seconds):
+    if seconds < 120:
+        return f"{seconds} saniye"
+    if seconds < 7200:
+        return f"yaklaşık {math.ceil(seconds / 60)} dakika"
+    return f"yaklaşık {math.ceil(seconds / 3600)} saat"
+
+
+def _rate_limited_response(scope, limit_type, retry_after):
+    retry_after = max(1, int(retry_after))
+    message = _RATE_LIMIT_MESSAGES.get(scope, "Çok fazla istek gönderildi.")
+
+    if limit_type == "system":
+        message = "Bu araç şu anda çok yoğun kullanılıyor. " + message
+
+    message += f" Lütfen {_human_wait(retry_after)} sonra tekrar deneyin."
+
+    if (
+        scope in _AI_COST_CLASSES
+        and limit_type != "system"
+        and not _is_member()
+    ):
+        message += " Üye girişi yaparak daha yüksek limitlerle devam edebilirsiniz."
+
+    response = jsonify(
+        {
+            "error": message,
+            "code": "rate_limited",
+            "scope": scope,
+            "retry_after": retry_after,
+        }
+    )
+    response.status_code = 429
+    response.headers["Retry-After"] = str(retry_after)
+    return response
+
+
+@app.errorhandler(429)
+def handle_rate_limited(error):
+    limit = getattr(error, "limit", None)
+    label = getattr(limit, "error_message", None)
+    label = label if isinstance(label, str) and label else "member|user"
+    scope, _, limit_type = label.partition("|")
+
+    retry_after = 60
+    try:
+        current = limiter.current_limit
+        if current is not None:
+            # reset_at is already rounded up by Flask-Limiter.
+            retry_after = int(current.reset_at - time.time())
+    except Exception:
+        pass
+
+    return _rate_limited_response(scope, limit_type or "user", retry_after)
+
+
+_QUOTA_UNAVAILABLE = object()
+
+
+def _reserve_quotas(requests):
+    """
+    requests: [(RATE_LIMIT name, key, scope, limit_type), ...] in check
+    order. None if all were counted; (limit_type, retry_after) if one is
+    exceeded; _QUOTA_UNAVAILABLE if no counter storage works at all.
+    """
+    if not limiter.enabled or not requests:
+        return None
+
+    try:
+        breach = quota_guard.reserve(
+            [(limit_value(name), key, scope) for name, key, scope, _ in requests]
+        )
+    except QuotaUnavailableError:
+        print("[rate-limit] HATA: hiçbir sayaç deposu kullanılamıyor.", flush=True)
+        return _QUOTA_UNAVAILABLE
+
+    if breach is None:
+        return None
+
+    index, retry_after = breach
+    return requests[index][3], retry_after
+
+
+def _quota_unavailable_response():
+    return jsonify(
+        {
+            "error": "İstek sınırı denetimi şu anda yapılamıyor. Lütfen biraz sonra tekrar deneyin.",
+            "code": "rate_limit_unavailable",
+        }
+    ), 503
+
+
+def _hit_named_limit(name, scope, key):
+    """
+    Count one request against RATE_LIMIT_<name> outside a decorator, in
+    the same buckets the decorators use (memory fallback if the storage
+    fails). Seconds to wait if exceeded, else None. Only if no storage
+    works at all the request is not limited (cheap paths only).
+    """
+    outcome = _reserve_quotas([(name, key, scope, "user")])
+    if outcome is None or outcome is _QUOTA_UNAVAILABLE:
+        return None
+    return outcome[1]
+
+
+def _auth_failure_response(message, code):
+    """
+    401 for a request that presented an unusable token. Such requests never
+    count against AI quotas, but too many of them from one client give 429.
+    """
+    name = "AUTH_FAILURE_IP" if PROXY_IP_VERIFIED else "AUTH_FAILURE_IP_UNVERIFIED"
+    retry_after = _hit_named_limit(name, "auth-failure:ip", _ip_rate_key())
+
+    if retry_after is not None:
+        return _rate_limited_response("auth-failure", "ip", retry_after)
+
+    return _auth_error(message, code)
+
+
+def _ip_limit_name(name):
+    return name if PROXY_IP_VERIFIED else f"{name}_UNVERIFIED"
+
+
+def _apply_in_order(decorators):
+    """
+    Flask-Limiter checks a view's limits in registration order (within the
+    same time granularity), so the first decorator in the list is applied
+    first, i.e. checked first.
+    """
+    def decorate(view):
+        for decorator in decorators:
+            view = decorator(view)
+        return view
+
+    return decorate
+
+
+def cost_limited(cost_class):
+    """
+    Quotas of one cost class, shared by all endpoints of the class:
+      - per principal (member: user id; guest: sid; anonymous: IP key)
+      - per IP for guests + anonymous callers together, so a new guest
+        token never brings a fresh quota (members are exempt)
+      - system-wide total for everyone (RATE_LIMIT_<CLASS>_SYSTEM)
+    Must sit BELOW the access decorator, so that requests rejected with
+    401 are never counted here.
+
+    All of them are checked and counted together BEFORE the view runs
+    (QuotaGuard.reserve): a request over any quota consumes none, and
+    concurrent requests cannot exceed a quota. If no counter storage
+    works at all, the request is refused (503) rather than run unlimited.
+    """
+    prefix = COST_ENV_PREFIX[cost_class]
+
+    def decorate(view):
+        @wraps(view)
+        def limited(*args, **kwargs):
+            requests = [
+                (
+                    f"{prefix}_MEMBER" if _is_member() else f"{prefix}_GUEST",
+                    _principal_rate_key(),
+                    f"{cost_class}:principal",
+                    "user",
+                )
+            ]
+            if not _is_member():
+                requests.append(
+                    (_ip_limit_name(f"{prefix}_IP"), _ip_rate_key(), f"{cost_class}:ip", "ip")
+                )
+            if not limit_disabled(f"{prefix}_SYSTEM"):
+                requests.append(
+                    (f"{prefix}_SYSTEM", _system_rate_key(), f"{cost_class}:system", "system")
+                )
+
+            outcome = _reserve_quotas(requests)
+            if outcome is _QUOTA_UNAVAILABLE:
+                return _quota_unavailable_response()
+            if outcome is not None:
+                limit_type, retry_after = outcome
+                return _rate_limited_response(cost_class, limit_type, retry_after)
+
+            return view(*args, **kwargs)
+
+        return limited
+
+    return decorate
+
+
+def member_limited(*names):
+    """Per-user limits for member-only endpoints (below @token_required)."""
+    decorators = [
+        limiter.shared_limit(
+            lambda: limit_value("MEMBER_GENERAL"),
+            scope="member:general",
+            key_func=_principal_rate_key,
+            error_message="member|user",
+        )
+    ]
+    for name in names:
+        decorators.append(
+            limiter.shared_limit(
+                lambda name=name: limit_value(name),
+                scope=f"member:{name.lower()}",
+                key_func=_principal_rate_key,
+                error_message="member|user",
+            )
+        )
+
+    return _apply_in_order(decorators)
+
+
+def ip_limited(name, scope):
+    """Per-IP limit (a shared total while the IP is unverified)."""
+    return limiter.shared_limit(
+        lambda: limit_value(_ip_limit_name(name)),
+        scope=f"{scope}:ip",
+        key_func=_ip_rate_key,
+        error_message=f"{scope}|ip",
+    )
+
+
+def _login_account():
+    data = request.get_json(silent=True)
+    email = data.get("email") if isinstance(data, dict) else None
+    email = email.strip().lower() if isinstance(email, str) else ""
+    return "account:" + hash_identifier(email) if email else ""
+
+
+def _login_account_key():
+    return _login_account() or "account:none"
+
+
+def _login_account_ip_key():
+    return f"{_login_account_key()}|{_ip_rate_key()}"
+
+
+def _login_failed(response):
+    return response.status_code == 401
+
+
+def _request_bearer_token():
+    """
+    (token, present). present=False only when no Authorization header was
+    sent at all; a header that is not a usable Bearer token gives
+    (None, True) and must be rejected, not treated as anonymous.
+    """
+    auth_header = request.headers.get("Authorization")
+
+    if auth_header is None:
+        return None, False
+
+    if not auth_header.startswith("Bearer "):
+        return None, True
+
+    token = auth_header[len("Bearer "):].strip()
+    return (token or None), True
+
+
+def _verify_member_token(token):
+    """(user, payload) for a valid, non-revoked member token."""
+    payload = decode_member_token(token, os.getenv("JWT_SECRET_KEY"))
+
+    if TokenBlocklist.query.filter_by(jti=payload["jti"]).first():
+        raise AccessTokenError("member_token_revoked")
+
+    user = db.session.get(User, payload["user_id"])
+
+    if not user:
+        raise AccessTokenError("member_user_not_found")
+
+    return user, payload
+
+
+def _auth_error(message, code):
+    return jsonify({"error": message, "code": code}), 401
+
+
+def _auth_unavailable():
+    # Server misconfiguration (no usable signing key): 503, not 401, so
+    # the frontend does not end a member's session because of it.
+    return jsonify(
+        {
+            "error": "Oturum servisi şu anda kullanılamıyor. Lütfen daha sonra tekrar deneyin.",
+            "code": "auth_unavailable",
+        }
+    ), 503
+
+
+_MEMBER_OR_GUEST_AUTH_MESSAGES = {
+    "member_token_expired": "Oturumunuzun süresi dolmuş, tekrar giriş yapın.",
+    "member_token_revoked": "Bu oturum sonlandırılmış, tekrar giriş yapın.",
+    "member_user_not_found": "Kullanıcı bulunamadı, tekrar giriş yapın.",
+    "member_token_invalid": "Geçersiz oturum, tekrar giriş yapın.",
+    "guest_token_expired": "Misafir oturumunun süresi doldu.",
+    "guest_token_invalid": "Geçersiz misafir oturumu.",
+    "guest_token_required": "Bu işlem için oturum gerekiyor.",
+    "token_invalid": "Geçersiz oturum.",
+}
+
+
+def member_or_guest_required(f):
+    """
+    Allow members and guests. Sets g.principal and g.rate_limit_key used
+    by the rate limits below it. The view's signature is unchanged.
+    """
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if request.method == "OPTIONS":
+            return app.make_default_options_response()
+
+        token, present = _request_bearer_token()
+
+        try:
+            if not present:
+                if _guest_token_required():
+                    raise AccessTokenError("guest_token_required")
+
+                principal = {"kind": "anonymous", "id": _client_ip()}
+                rate_limit_key = "anon:" + _ip_rate_key()
+            elif token is None:
+                raise AccessTokenError("token_invalid")
+            elif token_kind(token) == KIND_GUEST:
+                guest_key = _guest_signing_key()
+                if guest_key is None:
+                    raise AccessTokenError("auth_unavailable")
+                payload = decode_guest_token(token, guest_key)
+                principal = {"kind": "guest", "id": payload["sid"]}
+                rate_limit_key = f"guest:{payload['sid']}"
+            else:
+                user, _ = _verify_member_token(token)
+                principal = {"kind": "member", "id": user.id}
+                rate_limit_key = f"user:{user.id}"
+        except AccessTokenError as error:
+            if error.code == "auth_unavailable":
+                return _auth_unavailable()
+            message = _MEMBER_OR_GUEST_AUTH_MESSAGES.get(
+                error.code, _MEMBER_OR_GUEST_AUTH_MESSAGES["token_invalid"]
+            )
+            if not present:
+                return _auth_error(message, error.code)
+            return _auth_failure_response(message, error.code)
+
+        g.principal = principal
+        g.rate_limit_key = rate_limit_key
+        g.client_ip = _client_ip()
+
+        return f(*args, **kwargs)
+
+    return decorated
+
+
+@app.route("/api/auth/guest", methods=["POST"])
+def issue_guest_session():
+    """Anonymous, server-signed guest session token (6 hours)."""
+    # Per-IP and system quotas, reserved together before a token is made.
+    quota_requests = [
+        (_ip_limit_name("GUEST_ISSUE_IP"), _ip_rate_key(), "guest-issue:ip", "ip")
+    ]
+    if not limit_disabled("GUEST_ISSUE_SYSTEM"):
+        quota_requests.append(
+            ("GUEST_ISSUE_SYSTEM", _system_rate_key(), "guest-issue:system", "system")
+        )
+    outcome = _reserve_quotas(quota_requests)
+    if outcome is _QUOTA_UNAVAILABLE:
+        return _quota_unavailable_response()
+    if outcome is not None:
+        return _rate_limited_response("guest-issue", outcome[0], outcome[1])
+
+    try:
+        token, _, expires_at = issue_guest_token(_guest_signing_key())
+    except AccessTokenError as error:
+        print("[auth/guest] Guest token key is not configured.", flush=True)
+        return jsonify(
+            {
+                "error": "Misafir oturumu şu anda başlatılamıyor.",
+                "code": error.code,
+            }
+        ), 503
+
+    response = jsonify(
+        {
+            "token": token,
+            "token_type": "Bearer",
+            "expires_at": expires_at,
+            "expires_in": expires_at - int(time.time()),
+        }
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 LLM_CONFIG_PATH = Path(__file__).resolve().parent / "configs" / "llm.yaml"
@@ -203,6 +904,40 @@ def _build_messages(prompt, image_bytes):
             ],
         }
     ]
+
+
+_SAFE_LOG_TOKEN = re.compile(r"[A-Za-z0-9_.:\-]{1,64}")
+
+
+def _safe_log_token(value):
+    """Identifier-like strings only (error codes, request ids); else None."""
+    if isinstance(value, str) and _SAFE_LOG_TOKEN.fullmatch(value):
+        return value
+
+    return None
+
+
+def _safe_relay_error_summary(error):
+    """
+    Loggable summary of an openai.APIStatusError without its free-text
+    message or body, which may echo document content. code / type only
+    from the known allowlist, request id only in a known id format
+    (src/common/errors.py).
+    """
+    fields = safe_api_fields(error)
+
+    try:
+        body_chars = len(error.response.text)
+    except Exception:
+        body_chars = None
+
+    return (
+        f"status={fields['status']} "
+        f"code={fields['code']} "
+        f"type={fields['type']} "
+        f"request_id={fields['request_id']} "
+        f"body_chars={body_chars}"
+    )
 
 
 def _relay_completion(
@@ -317,7 +1052,7 @@ def _relay_completion(
                 "ok": False,
                 "message": {
                     "error": "Relay API rate limit aşıldı.",
-                    "details": str(error),
+                    "details": safe_error_details(error),
                 },
                 "status_code": 429,
             }
@@ -340,27 +1075,21 @@ def _relay_completion(
                 time.sleep(delay)
                 continue
 
-            # str(error) is usually just a short summary (e.g. "Error
-            # code: 403 - blocked"). The full JSON body — quota, key
-            # restriction, content-policy reason, etc. — is on the
-            # underlying httpx response, so log that explicitly too; it's
-            # the only way to see it in the Render logs.
-            try:
-                relay_body = error.response.text
-            except Exception:
-                relay_body = getattr(error, "body", None)
-
+            # Never log the raw relay body: it can echo request content.
+            # Only identifier-like fields (code/type/request id) and the
+            # body size are logged; enough to diagnose quota/key/policy
+            # errors from the Render logs.
             print(
-                f"[translate:{label}] Relay API error {error.status_code}. "
-                f"Full response body: {relay_body}",
+                f"[translate:{label}] Relay API error "
+                f"{_safe_relay_error_summary(error)}",
                 flush=True,
             )
 
             return {
                 "ok": False,
                 "message": {
-                    "error": "Relay API request failed.",
-                    "details": str(error),
+                    "error": "Model servisine yapılan istek başarısız oldu.",
+                    "details": safe_error_details(error),
                 },
                 "status_code": error.status_code,
             }
@@ -895,7 +1624,8 @@ def _try_split_image_translation(
         top_bytes, bottom_bytes = _split_image_top_bottom(image_bytes)
     except Exception as error:
         print(
-            f"[translate] Split-image preparation failed: {error}",
+            f"[translate] Split-image preparation failed: "
+            f"{safe_error_summary(error)}",
             flush=True,
         )
         return None
@@ -935,7 +1665,7 @@ def _try_split_image_translation(
     except Exception as error:
         print(
             f"[translate] Parallel split-image request failed "
-            f"({error}); falling back to sequential requests.",
+            f"({safe_error_summary(error)}); falling back to sequential requests.",
             flush=True,
         )
 
@@ -952,6 +1682,8 @@ def _try_split_image_translation(
 
 
 @app.route("/api/enhance", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_ENHANCE)
 def enhance_endpoint():
     """
     Enhance an uploaded Ottoman document image.
@@ -1039,13 +1771,14 @@ def enhance_endpoint():
 
     except Exception as error:
         print(
-            f"[enhance] failed profile={profile}: {error}\n"
-            f"{traceback.format_exc()}",
+            f"[enhance] failed profile={profile} "
+            f"{safe_error_summary(error)} {safe_traceback(error)}",
             flush=True,
         )
         return jsonify(
             {
-                "error": str(error)
+                "error": "Görüntü iyileştirme sırasında bir hata oluştu.",
+                "error_id": error_reference(error),
             }
         ), 500
 
@@ -1229,22 +1962,24 @@ ANALYSIS_PROMPT = (
 
 def _index_translation_for_rag(result):
     """
-    Index the modern Turkish translation for the document assistant.
+    Pre-warm the RAG cache with the modern Turkish translation so the
+    first assistant question on this document skips re-embedding.
+
+    This does not select a "current document": later RAG requests must
+    still send their own document text, and are answered from the index
+    of that text only.
 
     RAG indexing is best-effort: a failure here must never cause
     the main translation request to fail.
     """
-    global document_retriever, document_qa
-
     try:
         if not isinstance(result, dict):
             return
 
-        modern_text = (
+        modern_text = normalize_document_text(
             result.get("trans_modern")
             or result.get("trans")
-            or ""
-        ).strip()
+        )
 
         if not modern_text:
             print(
@@ -1253,32 +1988,20 @@ def _index_translation_for_rag(result):
             )
             return
 
-        llm_config = get_llm_config()
-        model = llm_config.get("model")
-
-        if not model:
+        if len(modern_text) > RAG_MAX_DOCUMENT_CHARS:
             print(
-                "[RAG INDEX] LLM model is not configured; skipping.",
+                f"[RAG INDEX] Text too long for RAG "
+                f"({len(modern_text)} chars); skipping.",
                 flush=True,
             )
             return
 
-        retriever = DocumentRetriever()
-
-        chunks = retriever.index_document(modern_text)
-
-        qa = DocumentQA(
-            retriever=retriever,
-            model=model,
-        )
-
-        # Replace the active document only after indexing succeeds.
-        document_retriever = retriever
-        document_qa = qa
+        # Never delay the translation response for a pre-warm.
+        retriever = _get_rag_retriever(modern_text, wait_seconds=0)
 
         print(
             f"[RAG INDEX] Document indexed successfully "
-            f"({len(chunks)} chunks).",
+            f"({len(retriever.vector_store.chunks)} chunks).",
             flush=True,
         )
 
@@ -1286,12 +2009,14 @@ def _index_translation_for_rag(result):
         # RAG must never break the translation pipeline.
         print(
             f"[RAG INDEX] Failed: "
-            f"{type(error).__name__}: {error}",
+            f"{safe_error_summary(error)}",
             flush=True,
         )
 
 
 @app.route("/api/translate", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_TRANSLATE)
 def translate_endpoint():
     """
     Run  OCR + Turkish translation + light content analysis on an
@@ -1334,13 +2059,14 @@ def translate_endpoint():
     except (FileNotFoundError, ValueError) as error:
         print(
             f"[translate] get_llm_config() failed: "
-            f"{type(error).__name__}: {error}\n"
-            f"{traceback.format_exc()}",
+            f"{safe_error_summary(error)} "
+            f"{safe_traceback(error)}",
             flush=True,
         )
         return jsonify(
             {
-                "error": f"configs/llm.yaml okunamadı: {error}"
+                "error": "Model yapılandırması (configs/llm.yaml) okunamadı.",
+                "error_id": error_reference(error),
             }
         ), 500
 
@@ -1407,13 +2133,14 @@ def translate_endpoint():
         # can never happen silently again.
         print(
             f"[translate] Unexpected error before relay call: "
-            f"{type(error).__name__}: {error}\n"
-            f"{traceback.format_exc()}",
+            f"{safe_error_summary(error)} "
+            f"{safe_traceback(error)}",
             flush=True,
         )
         return jsonify(
             {
-                "error": str(error)
+                "error": "Çeviri başlatılırken beklenmeyen bir hata oluştu.",
+                "error_id": error_reference(error),
             }
         ), 500
 
@@ -1538,14 +2265,14 @@ def translate_endpoint():
     except json.JSONDecodeError as error:
         print(
             f"[translate] JSONDecodeError parsing relay response: "
-            f"{error}\n"
-            f"{traceback.format_exc()}",
+            f"{safe_error_summary(error)} "
+            f"{safe_traceback(error)}",
             flush=True,
         )
         return jsonify(
             {
                 "error": (
-                    "Relay response was not valid JSON."
+                    "Model servisinden geçersiz bir yanıt alındı."
                 )
             }
         ), 502
@@ -1553,13 +2280,14 @@ def translate_endpoint():
     except Exception as error:
         print(
             f"[translate] Unhandled exception: "
-            f"{type(error).__name__}: {error}\n"
-            f"{traceback.format_exc()}",
+            f"{safe_error_summary(error)} "
+            f"{safe_traceback(error)}",
             flush=True,
         )
         return jsonify(
             {
-                "error": str(error)
+                "error": "Çeviri sırasında beklenmeyen bir hata oluştu.",
+                "error_id": error_reference(error),
             }
         ), 500
 
@@ -1573,11 +2301,14 @@ ASSISTANT_SYSTEM_PROMPT = (
 )
 
 @app.route("/api/assistant", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def assistant_endpoint():
     """
     Document-aware AI assistant.
 
-    Answers questions primarily from the currently indexed document.
+    Answers questions primarily from the document whose text is sent
+    in this request (document_text). Without it, no document is used.
     The response format keeps the existing "reply" field so the
     current frontend remains compatible.
 
@@ -1597,8 +2328,6 @@ def assistant_endpoint():
             "sources": [...]
         }
     """
-    global document_qa, document_retriever
-
     try:
         data = request.get_json(silent=True) or {}
 
@@ -1629,47 +2358,39 @@ def assistant_endpoint():
                 }
             ), 400
 
-        document_text = str(
-            data.get("document_text") or ""
-        ).strip()
+        document_text = _request_document_text(data)
 
-        needs_rag_rebuild = (
-            document_qa is None
-            or document_retriever is None
-            or not document_retriever.document_indexed
-            or not document_retriever.document_text
-            or (
-                document_text
-                and document_retriever.document_text.strip()
-                != document_text
-            )
-        )
-
-        if needs_rag_rebuild and document_text:
-            print(
-                "[ASSISTANT RAG] RAG index missing or document changed; "
-                "rebuilding from request text.",
-                flush=True,
-            )
-
-            _index_translation_for_rag({
-                "trans": document_text
-            })
-
-        if (
-            document_qa is None
-            or document_retriever is None
-            or not document_retriever.document_indexed
-        ):
+        # Only the text sent in this request is ever used; there is no
+        # previously indexed document to fall back to.
+        if not document_text:
             return jsonify(
                 {
-                    "reply": (
-                        "Belge hakkında yardımcı olabilmem için "
-                        "önce bir belgenin işlenmesi gerekiyor."
-                    ),
+                    "reply": RAG_NO_DOCUMENT_REPLY,
                     "sources": [],
                 }
             )
+
+        if len(document_text) > RAG_MAX_DOCUMENT_CHARS:
+            return jsonify(
+                {
+                    "error": RAG_DOCUMENT_TOO_LONG_ERROR,
+                }
+            ), 413
+
+        model = get_llm_config().get("model")
+
+        if not model:
+            return jsonify(
+                {
+                    "error": "LLM model is not configured."
+                }
+            ), 500
+
+        try:
+            retriever = _get_rag_retriever(document_text)
+        except RagIndexBusyError:
+            return _rag_busy_response()
+        document_qa = _new_document_qa(retriever, model)
 
         result = document_qa.answer(
             question=user_message,
@@ -1695,14 +2416,14 @@ def assistant_endpoint():
     except Exception as error:
         print(
             f"[ASSISTANT RAG] "
-            f"{type(error).__name__}: {error}",
+            f"{safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "Assistant request failed.",
-                "details": str(error),
+                "error": "Asistan isteği işlenemedi. Lütfen tekrar deneyin.",
+                "details": safe_error_details(error),
             }
         ), 500
 
@@ -1723,6 +2444,8 @@ Görevin:
 
 
 @app.route("/api/assistant/external", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def assistant_external_endpoint():
     """
     Answer a question using general model knowledge after the user
@@ -1854,18 +2577,20 @@ def assistant_external_endpoint():
     except Exception as error:
         print(
             f"[ASSISTANT EXTERNAL] "
-            f"{type(error).__name__}: {error}",
+            f"{safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "External assistant request failed.",
-                "details": str(error),
+                "error": "Asistan isteği işlenemedi. Lütfen tekrar deneyin.",
+                "details": safe_error_details(error),
             }
         ), 500
 
 @app.route("/api/ai/suggestions", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_SHORT_AI)
 def ai_suggestions():
     """
     Generate AI alternatives for an uncertain reading,
@@ -1919,18 +2644,20 @@ def ai_suggestions():
     except Exception as error:
         print(
             f"[AI SUGGESTIONS] "
-            f"{type(error).__name__}: {error}",
+            f"{safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "AI suggestion generation failed.",
-                "details": str(error),
+                "error": "Öneri oluşturulamadı. Lütfen tekrar deneyin.",
+                "details": safe_error_details(error),
             }
         ), 500
 
 @app.route("/api/word-alternatives", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_SHORT_AI)
 def word_alternatives():
     """
     Lazily generate up to 3 alternative readings + origin + the Ottoman
@@ -2003,18 +2730,20 @@ def word_alternatives():
     except Exception as error:
         print(
             f"[WORD ALTERNATIVES] "
-            f"{type(error).__name__}: {error}",
+            f"{safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "Word alternatives generation failed.",
-                "details": str(error),
+                "error": "Kelime alternatifleri oluşturulamadı. Lütfen tekrar deneyin.",
+                "details": safe_error_details(error),
             }
         ), 500
 
 @app.route("/api/entity-info", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_SHORT_AI)
 def entity_info():
     """
     Lazily generate a short (2-4 sentence), context-aware explanation for
@@ -2081,18 +2810,20 @@ def entity_info():
     except Exception as error:
         print(
             f"[ENTITY INFO] "
-            f"{type(error).__name__}: {error}",
+            f"{safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "Entity info generation failed.",
-                "details": str(error),
+                "error": "Varlık bilgisi alınamadı. Lütfen tekrar deneyin.",
+                "details": safe_error_details(error),
             }
         ), 500
 
 @app.route("/api/ai/review-suggestion", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_SHORT_AI)
 def review_ai_suggestion():
     try:
         data = request.get_json(silent=True) or {}
@@ -2144,18 +2875,19 @@ def review_ai_suggestion():
     except Exception as error:
         print(
             "[AI SUGGESTION REVIEW]",
-            type(error).__name__,
-            str(error),
+            safe_error_summary(error),
             flush=True,
         )
 
         return jsonify({
             "success": False,
-            "error": "AI suggestion review failed.",
-            "details": str(error),
+            "error": "Düzenleme değerlendirilemedi. Lütfen tekrar deneyin.",
+            "details": safe_error_details(error),
         }), 500
     
 @app.route("/api/ai/analyze-selection", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_SHORT_AI)
 def ai_analyze_selection():
     """
     Analyze a user-selected section of document text.
@@ -2210,31 +2942,37 @@ def ai_analyze_selection():
     except Exception as error:
         print(
             f"[AI SELECTION] "
-            f"{type(error).__name__}: {error}",
+            f"{safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "Selected text analysis failed.",
-                "details": str(error),
+                "error": "Seçili metin analiz edilemedi. Lütfen tekrar deneyin.",
+                "details": safe_error_details(error),
             }
         ), 500
 
-@app.route("/api/ai/entity-filter", methods=["GET"])
+@app.route("/api/ai/entity-filter", methods=["GET", "POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def ai_entity_filter():
-    global document_retriever
+    # The document text must come with this request (POST JSON body).
+    # GET is still routed only so outdated frontends get a clear 400
+    # instead of a 405; it can never reach another user's document.
+    data = (
+        request.get_json(silent=True)
+        if request.method == "POST"
+        else None
+    )
+    document_text = _request_document_text(data)
 
-    if (
-        document_retriever is None
-        or not document_retriever.document_indexed
-        or not document_retriever.document_text
-    ):
+    if not document_text:
         return jsonify(
             {
                 "error": (
                     "Entity classification requires "
-                    "an indexed document."
+                    "document_text."
                 )
             }
         ), 400
@@ -2247,7 +2985,7 @@ def ai_entity_filter():
         )
 
         entities = classifier.classify(
-            document_text=document_retriever.document_text,
+            document_text=document_text,
         )
 
         return jsonify(
@@ -2260,21 +2998,22 @@ def ai_entity_filter():
     except Exception as error:
         print(
             "[ENTITY FILTER]",
-            type(error).__name__,
-            str(error),
+            safe_error_summary(error),
             flush=True,
         )
 
         return jsonify(
             {
                 "error": (
-                    "Entity classification failed."
+                    "Varlık analizi yapılamadı. Lütfen tekrar deneyin."
                 ),
-                "details": str(error),
+                "details": safe_error_details(error),
             }
         ), 500
 
 @app.route("/api/ai/research-suggestions", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def ai_research_suggestions():
     try:
         data = request.get_json(silent=True) or {}
@@ -2318,60 +3057,34 @@ def ai_research_suggestions():
     except Exception as error:
         print(
             "[RESEARCH SUGGESTIONS]",
-            type(error).__name__,
-            str(error),
+            safe_error_summary(error),
             flush=True,
         )
 
         return jsonify(
             {
                 "error": (
-                    "Research suggestion generation failed."
+                    "Araştırma önerileri oluşturulamadı. Lütfen tekrar deneyin."
                 ),
-                "details": str(error),
+                "details": safe_error_details(error),
             }
         ), 500
 @app.route("/api/ai/suggested-questions", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def ai_suggested_questions():
     """
-    Generate suggested questions for the active document.
-
-    If the in-memory RAG index was lost because of a worker restart,
-    rebuild it from the document text sent by the frontend.
+    Generate suggested questions for the document whose text is sent
+    in this request (document_text). No RAG index is needed: the
+    generator works on the text directly, and without text no
+    document is used.
     """
-    global document_retriever, document_qa
-
     try:
         data = request.get_json(silent=True) or {}
 
-        document_text = (
-            data.get("document_text")
-            or ""
-        ).strip()
+        document_text = _request_document_text(data)
 
-        # Render/Gunicorn restart sonrası RAM'deki index kaybolmuşsa
-        # frontend'den gelen mevcut belge metniyle yeniden oluştur.
-        if (
-            document_retriever is None
-            or not document_retriever.document_indexed
-            or not document_retriever.document_text
-        ):
-            if document_text:
-                print(
-                    "[AI QUESTIONS] In-memory document missing; "
-                    "rebuilding from request text.",
-                    flush=True,
-                )
-
-                _index_translation_for_rag({
-                    "trans": document_text
-                })
-
-        if (
-            document_retriever is None
-            or not document_retriever.document_indexed
-            or not document_retriever.document_text
-        ):
+        if not document_text:
             return jsonify(
                 {
                     "error": "No document has been indexed yet."
@@ -2394,7 +3107,7 @@ def ai_suggested_questions():
             )
 
             questions = generator.generate(
-                document_text=document_retriever.document_text,
+                document_text=document_text,
             )
 
         except Exception as primary_error:
@@ -2422,7 +3135,7 @@ def ai_suggested_questions():
             )
 
             questions = fallback_generator.generate(
-                document_text=document_retriever.document_text,
+                document_text=document_text,
             )
 
         return jsonify(
@@ -2435,33 +3148,34 @@ def ai_suggested_questions():
     except Exception as error:
         print(
             f"[AI QUESTIONS] "
-            f"{type(error).__name__}: {error}",
+            f"{safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "Question generation failed.",
-                "details": str(error),
+                "error": "Hazır sorular oluşturulamadı. Lütfen tekrar deneyin.",
+                "details": safe_error_details(error),
             }
         ), 500
     
 @app.route("/api/ai/index-document", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def ai_index_document():
     """
-    Index modern Turkish document text for RAG-based
-    document question answering.
+    Pre-warm the RAG cache for this document text. It does not select
+    a "current document": later RAG requests must still send their own
+    document_text and are answered from the index of that text only.
 
     Expected JSON:
         {
             "text": "..."
         }
     """
-    global document_retriever, document_qa
-
     try:
         data = request.get_json(silent=True) or {}
-        text = (data.get("text") or "").strip()
+        text = _request_document_text(data, field="text")
 
         if not text:
             return jsonify(
@@ -2470,51 +3184,41 @@ def ai_index_document():
                 }
             ), 400
 
-        llm_config = get_llm_config()
-        model = llm_config.get("model")
-
-        if not model:
+        if len(text) > RAG_MAX_DOCUMENT_CHARS:
             return jsonify(
                 {
-                    "error": "LLM model is not configured."
+                    "error": RAG_DOCUMENT_TOO_LONG_ERROR,
                 }
-            ), 500
+            ), 413
 
-        retriever = DocumentRetriever()
-
-        chunks = retriever.index_document(text)
-
-        qa = DocumentQA(
-            retriever=retriever,
-            model=model,
-        )
-
-        # Replace the active document only after the new
-        # document has been indexed successfully.
-        document_retriever = retriever
-        document_qa = qa
+        try:
+            retriever = _get_rag_retriever(text)
+        except RagIndexBusyError:
+            return _rag_busy_response()
 
         return jsonify(
             {
                 "success": True,
-                "chunk_count": len(chunks),
+                "chunk_count": len(retriever.vector_store.chunks),
             }
         )
 
     except Exception as error:
         print(
-            f"[AI INDEX] {type(error).__name__}: {error}",
+            f"[AI INDEX] {safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "Document indexing failed.",
-                "details": str(error),
+                "error": "Belge yapay zekâ araçları için hazırlanamadı.",
+                "details": safe_error_details(error),
             }
         ), 500
 
 @app.route("/api/ai/predictions", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def ai_predictions():
     try:
         data = request.get_json(silent=True) or {}
@@ -2554,18 +3258,19 @@ def ai_predictions():
     except Exception as error:
         print(
             "[AI PREDICTIONS]",
-            type(error).__name__,
-            str(error),
+            safe_error_summary(error),
             flush=True,
         )
 
         return jsonify({
             "success": False,
-            "error": "AI prediction generation failed.",
-            "details": str(error),
+            "error": "Tahminler oluşturulamadı. Lütfen tekrar deneyin.",
+            "details": safe_error_details(error),
         }), 500
 
 @app.route("/api/ai/five-w-one-h", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def ai_five_w_one_h():
         try:
             data = request.get_json(silent=True) or {}
@@ -2610,41 +3315,50 @@ def ai_five_w_one_h():
 
         except Exception as error:
             print(
-                f"[5N1K] {type(error).__name__}: {error}",
+                f"[5N1K] {safe_error_summary(error)}",
                 flush=True,
             )
 
             return jsonify(
                 {
                     "success": False,
-                    "error": "5N1K analysis failed.",
-                    "details": str(error),
+                    "error": "5N1K analizi yapılamadı. Lütfen tekrar deneyin.",
+                    "details": safe_error_details(error),
                 }
             ), 500
         
 @app.route("/api/ai/ask", methods=["POST"])
+@member_or_guest_required
+@cost_limited(COST_DOC_AI)
 def ai_ask_document():
     """
-    Answer a question using only the currently indexed document.
+    Answer a question using only the document whose text is sent in
+    this request.
 
     Expected JSON:
         {
-            "question": "..."
+            "question": "...",
+            "document_text": "..."
         }
     """
-    global document_qa
-
     try:
-        if document_qa is None:
+        data = request.get_json(silent=True) or {}
+        document_text = _request_document_text(data)
+
+        if not document_text:
             return jsonify(
                 {
-                    "error": (
-                        "No document has been indexed yet."
-                    )
+                    "error": "document_text is required."
                 }
             ), 400
 
-        data = request.get_json(silent=True) or {}
+        if len(document_text) > RAG_MAX_DOCUMENT_CHARS:
+            return jsonify(
+                {
+                    "error": RAG_DOCUMENT_TOO_LONG_ERROR,
+                }
+            ), 413
+
         question = (data.get("question") or "").strip()
 
         if not question:
@@ -2653,6 +3367,21 @@ def ai_ask_document():
                     "error": "Question is required."
                 }
             ), 400
+
+        model = get_llm_config().get("model")
+
+        if not model:
+            return jsonify(
+                {
+                    "error": "LLM model is not configured."
+                }
+            ), 500
+
+        try:
+            retriever = _get_rag_retriever(document_text)
+        except RagIndexBusyError:
+            return _rag_busy_response()
+        document_qa = _new_document_qa(retriever, model)
 
         result = document_qa.answer(
             question=question,
@@ -2669,14 +3398,14 @@ def ai_ask_document():
 
     except Exception as error:
         print(
-            f"[AI ASK] {type(error).__name__}: {error}",
+            f"[AI ASK] {safe_error_summary(error)}",
             flush=True,
         )
 
         return jsonify(
             {
-                "error": "Document question answering failed.",
-                "details": str(error),
+                "error": "Belgeyle ilgili soru yanıtlanamadı. Lütfen tekrar deneyin.",
+                "details": safe_error_details(error),
             }
         ), 500
     
@@ -2690,6 +3419,7 @@ def health():
 
 
 @app.route("/api/dictionary/search", methods=["GET"])
+@ip_limited("DICTIONARY_IP", "dictionary")
 def search_dictionary():
     query = (request.args.get("q") or "").strip()
     try:
@@ -2750,6 +3480,7 @@ def search_dictionary():
 
 
 @app.route("/api/dictionary/letter", methods=["GET"])
+@ip_limited("DICTIONARY_IP", "dictionary")
 def browse_dictionary_by_letter():
     letter = (request.args.get("letter") or "").strip()
     if not letter:
@@ -2781,6 +3512,7 @@ def browse_dictionary_by_letter():
 
 
 @app.route("/api/dictionary/random", methods=["GET"])
+@ip_limited("DICTIONARY_IP", "dictionary")
 def random_dictionary_entry():
     if not DICTIONARY_ENTRIES:
         return jsonify({"error": "Sözlük verisi yüklenemedi."}), 503
@@ -2800,6 +3532,7 @@ def random_dictionary_entry():
 
 
 @app.route("/api/contact", methods=["POST"])
+@ip_limited("CONTACT_IP", "contact")
 def submit_contact_message():
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
@@ -2816,64 +3549,8 @@ def submit_contact_message():
     return jsonify({"success": True}), 201
 
 
-# --- TEMPORARY DEBUG ENDPOINT — remove once the RelayGPU 403 is diagnosed ---
-# Intentionally unauthenticated so the JSON can be read by just navigating
-# to the URL in a browser, no Render log access needed. Do not leave in
-# production longer than needed for this investigation.
-@app.route("/api/debug-relay", methods=["GET"])
-def debug_relay():
-    api_key = (os.getenv("RELAY_API_KEY") or "").strip()
-    base_url = (os.getenv("RELAY_BASE_URL") or "").strip()
-
-    if not api_key:
-        return jsonify({"ok": False, "error": "RELAY_API_KEY is not configured."})
-
-    if not base_url:
-        return jsonify({"ok": False, "error": "RELAY_BASE_URL is not configured."})
-
-    client = OpenAI(api_key=api_key, base_url=base_url)
-
-    try:
-        completion = client.chat.completions.create(
-            model="google/gemini-3.5-flash",
-            messages=[
-                {"role": "user", "content": "merhaba, bu bir test"}
-            ],
-            timeout=30,
-        )
-        return jsonify(
-            {
-                "ok": True,
-                "reply": completion.choices[0].message.content,
-            }
-        )
-
-    except openai.APIStatusError as error:
-        try:
-            relay_body = error.response.text
-        except Exception:
-            relay_body = getattr(error, "body", None)
-
-        return jsonify(
-            {
-                "ok": False,
-                "status_code": error.status_code,
-                "details": str(error),
-                "relay_response_body": relay_body,
-            }
-        )
-
-    except Exception as error:
-        return jsonify(
-            {
-                "ok": False,
-                "error": str(error),
-            }
-        )
-# --- end TEMPORARY DEBUG ENDPOINT ---
-
-
 @app.route("/api/auth/register", methods=["POST"])
+@ip_limited("REGISTER_IP", "register")
 def register():
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
@@ -2897,6 +3574,28 @@ def register():
 
     return jsonify({"message": "Kayıt başarılı.", "user_id": new_user.id}), 201
 @app.route("/api/auth/login", methods=["POST"])
+@ip_limited("LOGIN_IP", "login")
+# Failed attempts per (account, IP): tight, but an attacker elsewhere
+# cannot lock the user out. Skipped while the IP is unverified, because
+# then every caller would share one IP key.
+@limiter.shared_limit(
+    lambda: limit_value("LOGIN_FAILED_ACCOUNT_IP"),
+    scope="login:account-ip",
+    key_func=_login_account_ip_key,
+    exempt_when=lambda: not PROXY_IP_VERIFIED or not _login_account(),
+    deduct_when=_login_failed,
+    error_message="login|user",
+)
+# Failed attempts per account from anywhere: loose, stops distributed
+# guessing without making a lock-out cheap.
+@limiter.shared_limit(
+    lambda: limit_value("LOGIN_FAILED_ACCOUNT"),
+    scope="login:account",
+    key_func=_login_account_key,
+    exempt_when=lambda: not _login_account(),
+    deduct_when=_login_failed,
+    error_message="login|user",
+)
 def login():
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
@@ -2904,6 +3603,10 @@ def login():
 
     if not email or not password:
         return jsonify({"error": "E-posta ve şifre zorunludur."}), 400
+
+    member_secret = os.getenv("JWT_SECRET_KEY")
+    if not secret_usable(member_secret):
+        return _auth_unavailable()
 
     user = User.query.filter_by(email=email).first()
 
@@ -2918,7 +3621,7 @@ def login():
             "jti": token_id,
             "exp": datetime.utcnow() + timedelta(days=7),
         },
-        os.getenv("JWT_SECRET_KEY"),
+        member_secret,
         algorithm="HS256",
     )
 
@@ -2926,29 +3629,31 @@ def login():
 def token_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
-        auth_header = request.headers.get("Authorization", "")
+        token, present = _request_bearer_token()
 
-        if not auth_header.startswith("Bearer "):
-            return jsonify({"error": "Giriş yapmanız gerekiyor."}), 401
+        if not present:
+            return _auth_error("Giriş yapmanız gerekiyor.", "member_token_required")
 
-        token = auth_header.split(" ", 1)[1]
+        if token is None:
+            return _auth_failure_response("Giriş yapmanız gerekiyor.", "member_token_required")
 
         try:
-            payload = jwt.decode(
-                token, os.getenv("JWT_SECRET_KEY"), algorithms=["HS256"]
-            )
-        except jwt.ExpiredSignatureError:
-            return jsonify({"error": "Oturumunuzun süresi dolmuş, tekrar giriş yapın."}), 401
-        except jwt.InvalidTokenError:
-            return jsonify({"error": "Geçersiz oturum."}), 401
+            current_user, _ = _verify_member_token(token)
+        except AccessTokenError as error:
+            if error.code == "auth_unavailable":
+                return _auth_unavailable()
+            if error.code == "member_token_expired":
+                return _auth_failure_response("Oturumunuzun süresi dolmuş, tekrar giriş yapın.", error.code)
+            if error.code == "member_token_revoked":
+                return _auth_failure_response("Bu oturum sonlandırılmış, tekrar giriş yapın.", error.code)
+            if error.code == "member_user_not_found":
+                return _auth_failure_response("Kullanıcı bulunamadı.", error.code)
+            # Guest tokens, unknown kid, other algorithms, missing claims.
+            return _auth_failure_response("Geçersiz oturum.", "member_token_invalid")
 
-        if TokenBlocklist.query.filter_by(jti=payload["jti"]).first():
-            return jsonify({"error": "Bu oturum sonlandırılmış, tekrar giriş yapın."}), 401
-
-        current_user = User.query.get(payload["user_id"])
-
-        if not current_user:
-            return jsonify({"error": "Kullanıcı bulunamadı."}), 401
+        g.principal = {"kind": "member", "id": current_user.id}
+        g.rate_limit_key = f"user:{current_user.id}"
+        g.client_ip = _client_ip()
 
         return f(current_user, *args, **kwargs)
 
@@ -2957,6 +3662,7 @@ def token_required(f):
 
 @app.route("/api/auth/logout", methods=["POST"])
 @token_required
+@member_limited()
 def logout(current_user):
     auth_header = request.headers.get("Authorization", "")
     token = auth_header.split(" ", 1)[1]
@@ -2968,6 +3674,7 @@ def logout(current_user):
     return jsonify({"message": "Çıkış yapıldı."})
 @app.route("/api/auth/me", methods=["GET"])
 @token_required
+@member_limited()
 def get_current_user(current_user):
     avatar_url = None
     if current_user.avatar_storage_path and supabase_client is not None:
@@ -2996,6 +3703,7 @@ def get_current_user(current_user):
 
 @app.route("/api/profile", methods=["PUT"])
 @token_required
+@member_limited()
 def update_profile(current_user):
     data = request.get_json(silent=True) or {}
 
@@ -3024,6 +3732,7 @@ ALLOWED_AVATAR_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
 
 @app.route("/api/profile/avatar", methods=["POST"])
 @token_required
+@member_limited("MEMBER_AVATAR")
 def upload_avatar(current_user):
     if supabase_client is None:
         return jsonify({"error": "Dosya depolama servisi şu anda yapılandırılmamış."}), 503
@@ -3052,7 +3761,7 @@ def upload_avatar(current_user):
             {"content-type": uploaded_file.mimetype},
         )
     except Exception as error:
-        return jsonify({"error": f"Görsel depolamaya yüklenemedi: {error}"}), 502
+        return jsonify({"error": "Görsel depolamaya yüklenemedi.", "error_id": log_error("storage:avatar-upload", error)}), 502
 
     current_user.avatar_storage_path = storage_path
     db.session.commit()
@@ -3078,6 +3787,7 @@ def upload_avatar(current_user):
 
 @app.route("/api/auth/password", methods=["PUT"])
 @token_required
+@member_limited("MEMBER_PASSWORD")
 def change_password(current_user):
     data = request.get_json(silent=True) or {}
     current_password = data.get("current_password") or ""
@@ -3098,6 +3808,7 @@ def change_password(current_user):
     return jsonify({"message": "Şifreniz güncellendi."})
 @app.route("/api/documents/upload", methods=["POST"])
 @token_required
+@member_limited("MEMBER_UPLOAD")
 def upload_document(current_user):
     if supabase_client is None:
         return jsonify({"error": "Dosya depolama servisi şu anda yapılandırılmamış."}), 503
@@ -3125,7 +3836,7 @@ def upload_document(current_user):
             {"content-type": uploaded_file.mimetype},
         )
     except Exception as error:
-        return jsonify({"error": f"Dosya depolamaya yüklenemedi: {error}"}), 502
+        return jsonify({"error": "Dosya depolamaya yüklenemedi.", "error_id": log_error("storage:document-upload", error)}), 502
 
     new_document = Document(
         user_id=current_user.id,
@@ -3149,6 +3860,7 @@ def upload_document(current_user):
 
 @app.route("/api/documents", methods=["GET"])
 @token_required
+@member_limited()
 def list_documents(current_user):
     page = request.args.get("page", 1, type=int)
     per_page = request.args.get("per_page", 20, type=int)
@@ -3288,6 +4000,7 @@ def list_documents(current_user):
     })
 @app.route("/api/documents/<int:document_id>", methods=["DELETE"])
 @token_required
+@member_limited()
 def delete_document(current_user, document_id):
     document = Document.query.filter_by(id=document_id, user_id=current_user.id).first()
     if supabase_client is None:
@@ -3298,7 +4011,7 @@ def delete_document(current_user, document_id):
     try:
         supabase_client.storage.from_(DOCUMENTS_BUCKET).remove([document.storage_path])
     except Exception as error:
-        return jsonify({"error": f"Dosya depolamadan silinemedi: {error}"}), 502
+        return jsonify({"error": "Dosya depolamadan silinemedi.", "error_id": log_error("storage:document-delete", error)}), 502
 
     db.session.delete(document)
     db.session.commit()
@@ -3306,6 +4019,7 @@ def delete_document(current_user, document_id):
     return jsonify({"message": "Belge silindi."})
 @app.route("/api/documents/<int:document_id>", methods=["PUT"])
 @token_required
+@member_limited()
 def update_document(current_user, document_id):
     document = Document.query.filter_by(id=document_id, user_id=current_user.id).first()
 
@@ -3357,7 +4071,7 @@ def update_document(current_user, document_id):
                 {"content-type": uploaded_file.mimetype},
             )
         except Exception as error:
-            return jsonify({"error": f"Dosya depolamaya yüklenemedi: {error}"}), 502
+            return jsonify({"error": "Dosya depolamaya yüklenemedi.", "error_id": log_error("storage:document-upload", error)}), 502
 
         old_storage_path = document.storage_path
 
@@ -3392,6 +4106,8 @@ def update_document(current_user, document_id):
 
 @app.route("/api/documents/<int:document_id>/analyze", methods=["POST"])
 @token_required
+@cost_limited(COST_TRANSLATE)
+@member_limited()
 def analyze_document(current_user, document_id):
     document = Document.query.filter_by(id=document_id, user_id=current_user.id).first()
 
@@ -3439,7 +4155,10 @@ def analyze_document(current_user, document_id):
         temperature = generation.get("temperature", 0.2)
         max_tokens = generation.get("max_tokens", 4096)
     except (FileNotFoundError, ValueError) as error:
-        return jsonify({"error": f"configs/llm.yaml okunamadı: {error}"}), 500
+        return jsonify({
+            "error": "Model yapılandırması (configs/llm.yaml) okunamadı.",
+            "error_id": log_error("document-analyze:config", error),
+        }), 500
 
     api_key = (os.getenv("RELAY_API_KEY") or "").strip()
     base_url = (os.getenv("RELAY_BASE_URL") or "").strip()
@@ -3450,7 +4169,7 @@ def analyze_document(current_user, document_id):
     try:
         image_bytes = supabase_client.storage.from_(DOCUMENTS_BUCKET).download(document.storage_path)
     except Exception as error:
-        return jsonify({"error": f"Dosya depolamadan indirilemedi: {error}"}), 502
+        return jsonify({"error": "Dosya depolamadan indirilemedi.", "error_id": log_error("storage:document-download", error)}), 502
 
     client = OpenAI(api_key=api_key, base_url=base_url)
     messages = _build_messages(ANALYSIS_PROMPT, image_bytes)
@@ -3521,6 +4240,7 @@ def analyze_document(current_user, document_id):
 
 @app.route("/api/documents/<int:document_id>/notes", methods=["POST"])
 @token_required
+@member_limited()
 def create_note(current_user, document_id):
     document = Document.query.filter_by(
         id=document_id,
@@ -3563,6 +4283,7 @@ def create_note(current_user, document_id):
 
 @app.route("/api/documents/<int:document_id>/notes", methods=["GET"])
 @token_required
+@member_limited()
 def get_notes(current_user, document_id):
     document = Document.query.filter_by(
         id=document_id,
@@ -3594,6 +4315,7 @@ def get_notes(current_user, document_id):
 
 @app.route("/api/notes", methods=["GET"])
 @token_required
+@member_limited()
 def get_all_notes(current_user):
     notes = (
         Note.query
@@ -3629,6 +4351,7 @@ def get_all_notes(current_user):
 
 @app.route("/api/notes/<int:note_id>", methods=["PATCH"])
 @token_required
+@member_limited()
 def update_note(current_user, note_id):
     note = (
         Note.query
@@ -3675,6 +4398,7 @@ def update_note(current_user, note_id):
 
 @app.route("/api/notes/<int:note_id>", methods=["DELETE"])
 @token_required
+@member_limited()
 def delete_note(current_user, note_id):
     note = (
         Note.query
@@ -3698,6 +4422,7 @@ def delete_note(current_user, note_id):
 
 @app.route("/api/documents/check-duplicate", methods=["POST"])
 @token_required
+@member_limited()
 def check_duplicate_document(current_user):
     # Kullanıcı bir dosya seçtiğinde (çeviri/iyileştirme başlamadan önce)
     # ön yüzden çağrılır — orijinal dosyanın istemci tarafında hesaplanan
@@ -3737,17 +4462,27 @@ def save_translation():
     token = auth_header.split(" ", 1)[1]
 
     try:
-        payload = jwt.decode(token, os.getenv("JWT_SECRET_KEY"), algorithms=["HS256"])
-    except jwt.InvalidTokenError:
+        current_user, _ = _verify_member_token(token)
+    except AccessTokenError as error:
+        if error.code == "auth_unavailable":
+            return _auth_unavailable()
         return jsonify(login_required_message), 401
 
-    if TokenBlocklist.query.filter_by(jti=payload.get("jti")).first():
-        return jsonify(login_required_message), 401
-
-    current_user = User.query.get(payload.get("user_id"))
-
-    if not current_user:
-        return jsonify(login_required_message), 401
+    # Same per-user buckets as @member_limited("MEMBER_UPLOAD"), counted
+    # only after authentication succeeded.
+    member_key = f"user:{current_user.id}"
+    g.principal = {"kind": "member", "id": current_user.id}
+    g.rate_limit_key = member_key
+    outcome = _reserve_quotas(
+        [
+            ("MEMBER_GENERAL", member_key, "member:general", "user"),
+            ("MEMBER_UPLOAD", member_key, "member:member_upload", "user"),
+        ]
+    )
+    if outcome is _QUOTA_UNAVAILABLE:
+        return _quota_unavailable_response()
+    if outcome is not None:
+        return _rate_limited_response("member", "user", outcome[1])
 
     if "image" not in request.files:
         return jsonify({"error": "image alanı zorunludur."}), 400
@@ -3862,7 +4597,7 @@ def save_translation():
             {"content-type": uploaded_file.mimetype},
         )
     except Exception as error:
-        return jsonify({"error": f"Dosya depolamaya yüklenemedi: {error}"}), 502
+        return jsonify({"error": "Dosya depolamaya yüklenemedi.", "error_id": log_error("storage:document-upload", error)}), 502
 
     new_document = Document(
         user_id=current_user.id,

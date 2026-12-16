@@ -103,7 +103,7 @@ def chunk_text(
             f"id={chunk.chunk_id} "
             f"start={chunk.start} "
             f"end={chunk.end} "
-            f"text={chunk.text[:120]!r}",
+            f"chars={len(chunk.text)}",
             flush=True,
         )
 
