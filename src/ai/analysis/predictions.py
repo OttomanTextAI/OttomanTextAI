@@ -153,8 +153,8 @@ class DocumentPredictionGenerator:
         ).strip()
 
         print(
-            "[AI PREDICTIONS] Raw model response:",
-            repr(answer_text),
+            "[AI PREDICTIONS] Raw model response chars:",
+            len(answer_text),
             flush=True,
         )
 
@@ -242,8 +242,8 @@ class DocumentPredictionGenerator:
             ).strip()
 
             print(
-                "[AI PREDICTIONS] Retry response:",
-                repr(retry_text),
+                "[AI PREDICTIONS] Retry response chars:",
+                len(retry_text),
                 flush=True,
             )
 
@@ -253,8 +253,8 @@ class DocumentPredictionGenerator:
 
         if not has_usable_result(result):
             print(
-                "[AI PREDICTIONS] Retry returned unusable result:",
-                result,
+                "[AI PREDICTIONS] Retry returned unusable result. type:",
+                type(result).__name__,
                 flush=True,
             )
             result = {}
@@ -356,10 +356,10 @@ class DocumentPredictionGenerator:
                     }
                 )
         print(
-            "[AI PREDICTIONS] Parsed result:",
+            "[AI PREDICTIONS] Parsed result counts:",
             {
-                "predictions": cleaned_predictions,
-                "recommendations": cleaned_recommendations,
+                "predictions": len(cleaned_predictions),
+                "recommendations": len(cleaned_recommendations),
             },
             flush=True,
         )

@@ -155,8 +155,8 @@ class ResearchSuggestionGenerator:
         ).strip()
 
         print(
-            "[RESEARCH SUGGESTIONS RAW RESPONSE]",
-            repr(response_text),
+            "[RESEARCH SUGGESTIONS RAW RESPONSE] chars:",
+            len(response_text),
             flush=True,
         )
 
@@ -259,8 +259,8 @@ class ResearchSuggestionGenerator:
             ).strip()
 
             print(
-                "[RESEARCH SUGGESTIONS RETRY RESPONSE]",
-                repr(retry_text),
+                "[RESEARCH SUGGESTIONS RETRY RESPONSE] chars:",
+                len(retry_text),
                 flush=True,
             )
 
@@ -270,8 +270,8 @@ class ResearchSuggestionGenerator:
 
             if not has_usable_result(result):
                 print(
-                    "[RESEARCH SUGGESTIONS] Retry returned unusable result:",
-                    result,
+                    "[RESEARCH SUGGESTIONS] Retry returned unusable result. type:",
+                    type(result).__name__,
                     flush=True,
                 )
                 result = {}

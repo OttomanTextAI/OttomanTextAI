@@ -206,8 +206,8 @@ class EntityInfoGenerator:
             )
 
             print(
-                "[ENTITY INFO] Retry response:",
-                repr(retry_text),
+                "[ENTITY INFO] Retry response chars:",
+                len(retry_text),
                 flush=True,
             )
 

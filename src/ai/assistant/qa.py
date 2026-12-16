@@ -325,8 +325,8 @@ class DocumentQA:
         ).strip()
 
         print(
-            "[DOCUMENT QA] Raw response:",
-            repr(answer_text),
+            "[DOCUMENT QA] Raw response chars:",
+            len(answer_text),
             flush=True,
         )
 
@@ -368,8 +368,8 @@ class DocumentQA:
 
         if not has_usable_answer(parsed_answer):
             print(
-                "[DOCUMENT QA] Invalid JSON response. Retrying:",
-                repr(answer_text),
+                "[DOCUMENT QA] Invalid JSON response. Retrying. chars:",
+                len(answer_text),
                 flush=True,
             )
 
@@ -415,8 +415,8 @@ class DocumentQA:
             ).strip()
 
             print(
-                "[DOCUMENT QA] Retry response:",
-                repr(retry_text),
+                "[DOCUMENT QA] Retry response chars:",
+                len(retry_text),
                 flush=True,
             )
 
@@ -426,8 +426,8 @@ class DocumentQA:
 
             if not has_usable_answer(parsed_answer):
                 print(
-                    "[DOCUMENT QA] Retry also returned invalid JSON:",
-                    repr(retry_text),
+                    "[DOCUMENT QA] Retry also returned invalid JSON. chars:",
+                    len(retry_text),
                     flush=True,
                 )
 

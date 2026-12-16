@@ -175,8 +175,8 @@ class EntityFilterClassifier:
         ).strip()
 
         print(
-            "[ENTITY FILTER RAW RESPONSE]",
-            repr(response_text),
+            "[ENTITY FILTER RAW RESPONSE] chars:",
+            len(response_text),
             flush=True,
         )
 
@@ -275,8 +275,8 @@ class EntityFilterClassifier:
             ).strip()
 
             print(
-                "[ENTITY FILTER RETRY RESPONSE]",
-                repr(retry_text),
+                "[ENTITY FILTER RETRY RESPONSE] chars:",
+                len(retry_text),
                 flush=True,
             )
 
@@ -286,8 +286,8 @@ class EntityFilterClassifier:
 
             if not has_usable_result(result):
                 print(
-                    "[ENTITY FILTER] Retry returned unusable result:",
-                    result,
+                    "[ENTITY FILTER] Retry returned unusable result. type:",
+                    type(result).__name__,
                     flush=True,
                 )
                 result = {}
