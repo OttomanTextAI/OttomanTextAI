@@ -138,11 +138,14 @@ function requireLogin() {
     const navSearchResults = document.getElementById('navSearchResults');
     if (!navSearchBtn) return;
 
+    // Metin VE çift/tek tırnaklı öznitelik bağlamı için güvenli (bkz. Y1).
     function escapeHtml(text) {
-        return (text || '')
+        return (text === null || text === undefined ? '' : String(text))
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function closeNavSearch() {
@@ -214,8 +217,8 @@ function requireLogin() {
             return `<p class="nav-search-empty">Eşleşen belge bulunamadı.</p>`;
         }
         const itemsHtml = docs.slice(0, 4).map(doc => `
-            <button type="button" class="nav-search-result-item" data-doc-id="${doc.id}">
-                <span class="nav-search-result-thumb">${doc.thumbnail_url ? `<img src="${doc.thumbnail_url}" alt="">` : '📄'}</span>
+            <button type="button" class="nav-search-result-item" data-doc-id="${escapeHtml(doc.id)}">
+                <span class="nav-search-result-thumb">${doc.thumbnail_url ? `<img src="${escapeHtml(doc.thumbnail_url)}" alt="">` : '📄'}</span>
                 <span class="nav-search-result-title">${escapeHtml(doc.title || doc.filename || '')}</span>
             </button>
         `).join('');

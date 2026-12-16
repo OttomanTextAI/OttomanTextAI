@@ -1,15 +1,28 @@
-# Backend güvenlik teslimatı: notlar ve kontrol listesi
+# Güvenlik teslimatı: notlar ve kontrol listesi
 
 Bu belge backend güvenlik çalışmasının (erişim denetimi, istek sınırları,
-RAG izolasyonu, hata mesajları, JWT) teslimatı içindir. Gerçek anahtar veya
+RAG izolasyonu, hata mesajları, JWT) ve frontend XSS düzeltmelerinin
+teslimatı içindir. Gerçek anahtar veya
 parola içermez.
 
-## 1. Teslimattan önce bekleyen onaylar
+## 1. Durum
 
 | Kod | Konu | Durum |
 |-----|------|-------|
-| Y1 | `escapeHtml` tırnak işaretlerini kaçırmıyor. Model çıktısı HTML özniteliğine girdiğinde XSS riski var (`documents.js`). | Frontend sorumlusunun onayını bekliyor. Kodda değişiklik yapılmadı. |
-| O5 | `index.html` içindeki `app.js?v=` sürüm değeri artırılmalı. Entity-filter isteği GET'ten POST'a geçti; eski önbellekteki `app.js` 405 hatası alır. | Frontend sorumlusunun onayını bekliyor. Kodda değişiklik yapılmadı. |
+| O1, O3, O6, D1 | Eşzamanlı kota, RAG indeksleme sınırı, Redis kesintisi, güvenli hata alanları | Tamamlandı; main'e alındı ve Render'a dağıtıldı. |
+| Y1 | `escapeHtml` tırnak işaretlerini kaçırmıyordu; model çıktısı ve belge verisi HTML özniteliğine kaçışsız girebiliyordu. | Tamamlandı (`sinem/frontend-security`). Ayrıntılar aşağıda. Canlı ortam testi bekliyor. |
+| O5 | `app.js?v=` sürüm değeri eskiydi; entity-filter isteği GET'ten POST'a geçtiği için eski önbellekteki `app.js` 405 alırdı. | Tamamlandı: değişen 7 JS dosyasının tümü `?v=20261216-1`. Canlı ortam testi bekliyor. |
+| Y2, O2, O4 | Render kontrolleri | Bekliyor (bölüm 2). |
+
+**Y1 kapsamı.**
+- 7 sayfa betiğindeki `escapeHtml` artık `&`, `<`, `>`, `"` ve `'` karakterlerini kaçırıyor.
+- Kaçışsız kalan değerler düzeltildi: belge türü filtresi boş mesajı (`documents.js`), belge kimlikleri ve küçük resim adresleri (`documents.js`, `search.js`, üst çubuk araması).
+- Sözlük vurgulaması kaçışlı metinle uyumlu hâle getirildi.
+- Regresyon testleri: `tests/frontend/xss.test.mjs`.
+
+**Küçük resim adresleri (URL şeması).**
+- `thumbnail_url` yalnızca backend tarafından üretilir: Supabase `create_signed_urls` imzalı bağlantıları, yalnızca görsel dosya türleri için. Kullanıcı şemayı belirleyemez; şema `SUPABASE_URL` değerinden gelir.
+- Frontend'de ayrıca bir şema izin listesi yok. Adres yalnızca `<img src>` içinde kullanılıyor; bu bağlam betik çalıştırmaz (`javascript:` görsel olarak yüklenmez) ve değer HTML olarak kaçışlanıyor.
 
 ## 2. Render'da doğrulanacaklar
 
@@ -27,6 +40,7 @@ parola içermez.
   - Bu dosyada `CORS(*)` ve `debug_masked_key` var.
   - Render'ın `app.py` değil `backend:app` çalıştırdığını doğrulayın (Start Command / Dockerfile CMD).
   - `app.py` dağıtımda kullanılmıyorsa kaldırılması ayrı bir karardır.
+- **Supabase adresi.** `SUPABASE_URL` değerinin `https://` ile başladığını doğrulayın. Küçük resim ve indirme bağlantılarının şeması buradan gelir.
 
 ## 3. Yeni ortam değişkenleri
 
@@ -60,15 +74,16 @@ Değerler değiştirilmedi. Bunlar varsayılanlardır; ayrıntılar `.env.exampl
 
 ## 6. Dağıtım sırası
 
-1. Render'da Y2, O2 ve O4 kontrollerini yapın.
-2. Y1 ve O5 için frontend onayını alın ve frontend değişikliğini hazırlayın.
-3. Backend'i dağıtın. Yeni ortam değişkenleri isteğe bağlıdır; varsayılanlar güvenlidir.
-4. Frontend'i (`app.js` ve yeni `?v=`) dağıtın.
+1. Render'da Y2, O2, O4 ve `SUPABASE_URL` kontrollerini yapın.
+2. ~~Y1 ve O5 için frontend onayını alın.~~ Tamamlandı.
+3. ~~Backend'i dağıtın.~~ Tamamlandı (main, Render otomatik deploy).
+4. Frontend'i (`sinem/frontend-security`: 7 JS dosyası ve yeni `?v=`) main'e alıp dağıtın.
 5. Duman testi:
    - giriş, misafir token'ı
    - bir çeviri
    - asistan sorusu (`document_text` ile)
    - 429 mesajının görünmesi
+   - belge listesi, belge detayı, arama ve sözlük sayfalarının açılması; kesme işaretli bir kelimeyle sözlük araması
 
 ## 7. Geri alma planı
 
@@ -92,7 +107,8 @@ Değerler değiştirilmedi. Bunlar varsayılanlardır; ayrıntılar `.env.exampl
   - En az 6 karakter kuralı zayıf.
   - bcrypt 72 baytın ötesini dikkate almıyor.
   - Girişte zamanlama farkı ve kayıtta 409 yanıtı e-posta varlığını ele veriyor.
-- **D4 – CSP.** Content-Security-Policy yok. GitHub Pages'te `<meta http-equiv>` ile eklenebilir; frontend kararıdır.
+- **D4 – CSP.** Content-Security-Policy yok. GitHub Pages'te `<meta http-equiv>` ile eklenebilir; frontend kararıdır. Y1 sonrasında ikinci savunma hattı olarak önerilir.
+- **Frontend `escapeHtml` kopyaları.** 7 ayrı kopya var; değişiklik hepsine yapılmalı (testler her birini ayrı denetler).
 - **D5 – Dil.** Bazı 400 mesajları İngilizce.
 - **D6 – Hata ayıklama.** Hata ayrıntıları azaltıldı; çeviri sorumlusu hata ayıklamada `error_id` ile log eşleştirmesi yapmalı.
 - **Çeviri sorumlusunun logları.** Ham relay cevabı ve tam completion nesnesi loglarına bilerek dokunulmadı. Bu karar çeviri sorumlusuna aittir.
