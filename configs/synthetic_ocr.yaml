@@ -1,0 +1,66 @@
+# Synthetic OCR line rendering (src/synthetic_ocr).
+# Test/sample settings only: no training data is generated from this file yet.
+
+seed: 42
+
+# Font files (relative paths are resolved against this folder; $VARS expand).
+# The four OFL fonts are downloaded, hash-checked and licence-checked with
+#   python scripts/synthetic_ocr/fetch_fonts.py
+# (manifest: configs/synthetic_ocr_fonts.yaml; files land in data/raw/fonts/,
+# which git ignores). Fonts are never committed to the repository.
+fonts:
+  - path: ../data/raw/fonts/amiri/Amiri-Regular.ttf
+    name: amiri
+  - path: ../data/raw/fonts/scheherazade_new/ScheherazadeNew-Regular.ttf
+    name: scheherazade_new
+  - path: ../data/raw/fonts/noto_naskh_arabic/NotoNaskhArabic-Regular.ttf
+    name: noto_naskh_arabic     # no Latin ( ) - : such lines are rejected (font_coverage)
+  - path: ../data/raw/fonts/aref_ruqaa/ArefRuqaa-Regular.ttf
+    name: aref_ruqaa            # no U+06CB and U+066B/066C: such lines are rejected
+
+render:
+  font_size_px: 32          # em size in pixels (or set font_size_pt + dpi)
+  # font_size_pt: 12
+  dpi: 300
+  size_jitter: 0.0          # +/- fraction, used by LineSampler
+  padding_px: [12, 8, 12, 8]   # left, top, right, bottom
+  padding_jitter_px: 0
+  background: 255
+  foreground: 0
+  background_jitter: 0
+  foreground_jitter: 0
+  height_mode: font_metrics # font_metrics: fixed box from ascender/descender;
+                            # ink: tight around the ink, always containing the baseline
+  base_direction: rtl
+  language: ota
+  features: {}
+  min_margin_px: 1
+  min_ink_pixels: 20
+  ink_coverage: 0.5
+  max_width_px: 4000
+  require_joining: true
+
+# Ground-truth conventions are not decided yet: no letter is mapped by default.
+normalization:
+  unicode_form: null        # null | NFC | NFD
+  char_map: {}              # e.g. {"\u06cc": "\u064a"} once agreed
+  strip: true
+  collapse_whitespace: false
+  presentation_forms: error # error | allow
+  bidi_controls: error      # error | strip
+
+# Image degradations (src/synthetic_ocr/augment.py). Off unless enabled.
+# level: low | medium. Per-operation overrides go under operations, e.g.
+#   operations:
+#     blur: {enabled: false}
+#     skew: {probability: 1.0, max_degrees: 1.5}
+# Values are clamped by hard limits in augment.py (skew <= 2 degrees, ...).
+augmentation:
+  enabled: false
+  level: low
+  operations: {}
+  min_contrast: 50          # median background - median ink after augmentation
+  min_ink_kept: 0.7         # share of original ink still below the ink threshold
+  ink_ratio: [0.6, 1.8]     # ink pixel count after / before
+  min_margin_px: 1
+  min_ink_pixels: 20

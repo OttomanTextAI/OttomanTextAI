@@ -1,0 +1,10 @@
+# Synthetic OCR line rendering (src/synthetic_ocr)
+uharfbuzz>=0.40
+freetype-py>=2.4
+fonttools>=4.40
+numpy
+Pillow
+PyYAML
+opencv-python-headless  # augmentation (same package as the main requirements)
+# Tests only: reference Unicode bidi implementation for comparison tests
+python-bidi>=0.6

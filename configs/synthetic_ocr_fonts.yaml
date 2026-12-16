@@ -1,0 +1,79 @@
+# Openly licensed Arabic-script fonts for synthetic OCR lines.
+#
+# Font files are NOT stored in the repository. Fetch them with:
+#   python scripts/synthetic_ocr/fetch_fonts.py
+# which downloads the pinned release archives from the official repositories,
+# checks the SHA-256 of each archive and each extracted file, and writes the
+# fonts together with their licence files to data/raw/fonts/ (ignored by git).
+#
+# All four families are licensed under the SIL Open Font License 1.1
+# (licence text shipped in each archive and extracted next to the fonts).
+# Scheherazade New's archive also matches the SHA-512 published by SIL
+# (SHA512SUMS.txt in the same release).
+
+target_dir: ../data/raw/fonts
+
+fonts:
+  - family: amiri
+    name: Amiri
+    version: "1.003"
+    license: OFL-1.1
+    source: https://github.com/aliftype/amiri
+    url: https://github.com/aliftype/amiri/releases/download/1.003/Amiri-1.003.zip
+    sha256: 81af0aff7d2086d8af24cea7202f7546130997982534691373485cd96744d05e
+    files:
+      - member: Amiri-1.003/Amiri-Regular.ttf
+        dest: Amiri-Regular.ttf
+        sha256: cd2550c0f4c05eb341bf97958211aaa39382bca96577ba3a67d4a3b4912c43c0
+    license_file:
+      member: Amiri-1.003/OFL.txt
+      dest: OFL.txt
+      sha256: 72de68e5954f4fdd24702292ef5a32f003ca960ec9330dc86e5eefb5dffb9b22
+
+  - family: scheherazade_new
+    name: Scheherazade New
+    version: "4.500"
+    license: OFL-1.1
+    source: https://github.com/silnrsi/font-scheherazade
+    url: https://github.com/silnrsi/font-scheherazade/releases/download/v4.500/ScheherazadeNew-4.500.zip
+    sha256: 49c789c21305bed13d90d7500877b50d62db1e8e4d6f7715178e556319ddbda9
+    files:
+      - member: ScheherazadeNew-4.500/ScheherazadeNew-Regular.ttf
+        dest: ScheherazadeNew-Regular.ttf
+        sha256: 794bac8dc9e83d1d620bc471ea694f5f31d0965ce8006490a79dfc51a2d283b3
+    license_file:
+      member: ScheherazadeNew-4.500/OFL.txt
+      dest: OFL.txt
+      sha256: 5b9fd21ce2377fc542debebd9edfe1c48f2d3525e78a2a8abdba4a0ec3280163
+
+  - family: noto_naskh_arabic
+    name: Noto Naskh Arabic
+    version: "2.021"
+    license: OFL-1.1
+    source: https://github.com/notofonts/arabic
+    url: https://github.com/notofonts/arabic/releases/download/NotoNaskhArabic-v2.021/NotoNaskhArabic-v2.021.zip
+    sha256: 6c050ab9bd087d69b733c505a7576e60c528c2f33cd7b91005a5bd7da4514032
+    files:
+      - member: NotoNaskhArabic/unhinted/ttf/NotoNaskhArabic-Regular.ttf
+        dest: NotoNaskhArabic-Regular.ttf
+        sha256: c34fdbd98af4dbc45ca192a23d2eeb77032add83086f5fe32957d23b3f36b221
+    license_file:
+      member: OFL.txt
+      dest: OFL.txt
+      sha256: a7a5a25eb188bf1cd96982030d53e23c33485c69b1044a562254226857ee13af
+
+  - family: aref_ruqaa
+    name: Aref Ruqaa
+    version: "1.008"
+    license: OFL-1.1
+    source: https://github.com/aliftype/aref-ruqaa
+    url: https://github.com/aliftype/aref-ruqaa/releases/download/v1.008/ArefRuqaa-1.008.zip
+    sha256: 27e8b0b0d2c2f658fb4e115c959b919bc279ced18d2426e039f0beb21489afe9
+    files:
+      - member: ArefRuqaa-1.008/ArefRuqaa-Regular.ttf
+        dest: ArefRuqaa-Regular.ttf
+        sha256: 6269e3c6825184b65a4f749351f5799f6b5f2a72241707e816dcbb35929af2cc
+    license_file:
+      member: ArefRuqaa-1.008/OFL.txt
+      dest: OFL.txt
+      sha256: 69b3d4bf3fea19353922796785e7321f84bba39860eaf14969d67ffb2fc327a0
