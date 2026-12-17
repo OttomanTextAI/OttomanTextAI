@@ -246,3 +246,169 @@ def thick_stroke_eval(method):
     overrides = {**NO_GEOMETRY, "background_normalization": BACKGROUND_METHODS[method]}
     ink = output_ink(preprocess_image(image, profile=PROFILE, stage_overrides=overrides), image.shape)
     return _bar_fill(ink, truth["bars"])
+
+
+# =====================================================================================
+# stage 3: deskew and threshold alternatives
+# =====================================================================================
+
+import tracemalloc  # noqa: E402
+
+from src.image_enhancement.deskew import deskew_image, estimate_skew_angle  # noqa: E402
+from src.image_enhancement.deskew_robust import deskew_image_robust  # noqa: E402
+from src.image_enhancement.threshold import apply_adaptive_threshold, apply_otsu_threshold  # noqa: E402
+from src.image_enhancement.threshold_local import apply_local_threshold  # noqa: E402
+
+DESKEW_METHODS = {
+    "legacy": None,                                            # deskew_image(), the default
+    "robust": {},                                              # auto estimate, expand, paper fill
+    "robust_contour": {"estimator": "contour"},                # contour estimate only
+    "robust_same_canvas": {"canvas": "same"},                  # crop like legacy, paper fill
+}
+
+
+def _ink_count(image, ink, background):
+    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return int(np.count_nonzero(gray < (ink + background) / 2.0))
+
+
+def _ink_outside_frame(image, output, angle, ink, background):
+    """Share of input ink pixels mapped outside the output (1 px border, as the valid mask erodes)."""
+    if not angle:
+        return 0.0
+    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    ys, xs = np.nonzero(gray < (ink + background) / 2.0)
+    if xs.size == 0:
+        return 0.0
+    height, width = gray.shape
+    out_h, out_w = output.shape[:2]
+    matrix = cv2.getRotationMatrix2D((width / 2.0, height / 2.0), angle, 1.0)
+    matrix[0, 2] += (out_w - width) / 2.0
+    matrix[1, 2] += (out_h - height) / 2.0
+    mx = matrix[0, 0] * xs + matrix[0, 1] * ys + matrix[0, 2]
+    my = matrix[1, 0] * xs + matrix[1, 1] * ys + matrix[1, 2]
+    inside = (mx >= 1) & (mx <= out_w - 2) & (my >= 1) & (my <= out_h - 2)
+    return float(1.0 - inside.mean())
+
+
+@lru_cache(maxsize=None)
+def deskew_eval(method, angle, scale=1.0, ink=25.0, background=238.0, stroke=3, crop=True):
+    """Angle error, remaining skew, cropped ink and time of one deskew method."""
+    image = fixtures.skew_page(angle, scale=scale, ink=ink, background=background, stroke=stroke, crop=crop)
+    start = time.perf_counter()
+    if DESKEW_METHODS[method] is None:
+        try:
+            estimate = float(estimate_skew_angle(image))
+            output = deskew_image(image)
+        except ValueError:
+            estimate, output = 0.0, image.copy()
+        applied, confidence, used = estimate, None, "contour"
+    else:
+        output, info = deskew_image_robust(image, **DESKEW_METHODS[method])
+        estimate, confidence, used = info["angle"], info["confidence"], info["estimator"]
+        applied = estimate if info["rotated"] else 0.0
+    seconds = time.perf_counter() - start
+    ink_in = _ink_count(image, ink, background)
+    ink_out = _ink_count(output, ink, background)
+    outside = _ink_outside_frame(image, output, applied, ink, background)
+    gray_out = output if output.ndim == 2 else cv2.cvtColor(output, cv2.COLOR_BGR2GRAY)
+    return {
+        "estimate": float(estimate),
+        "confidence": confidence,
+        "estimator": used,
+        "angle_error": abs(float(estimate) + angle),
+        "residual_skew": abs(float(applied) + angle),
+        "rotated": bool(abs(applied) > 0),
+        "unchanged": output.shape == image.shape and bool(np.array_equal(output, image)),
+        # geometric: share of input ink pixels that the rotation maps outside the output frame
+        "ink_cropped": outside,
+        # photometric: change of the dark-pixel count (interpolation softens thin strokes)
+        "dark_pixels_lost": max(0.0, 1.0 - ink_out / max(1, ink_in)),
+        "white_corners": float(np.mean(gray_out >= 254)) if background < 250 else 0.0,
+        "seconds": seconds,
+        "output_shape": tuple(int(v) for v in output.shape[:2]),
+    }
+
+
+# --- thresholding -----------------------------------------------------------------------------
+
+THRESHOLD_VARIANTS = {
+    "default": {},                                                         # profile threshold
+    "gaussian_adaptive": {"local_threshold": {"method": "gaussian"}},      # adaptive Gaussian, page window
+    "hybrid_adaptive": {"local_threshold": {"method": "hybrid"}},          # small Gaussian + large Sauvola
+    "sauvola_fixed": {"local_threshold": {"method": "sauvola", "adaptive_window": False}},
+    "sauvola_adaptive": {"local_threshold": {"method": "sauvola"}},
+    "wolf_adaptive": {"local_threshold": {"method": "wolf"}},
+    "hysteresis_adaptive": {"local_threshold": {"method": "hysteresis"}},
+}
+
+STAGE2_ALTERNATIVES = {
+    "speckle_removal_v4": {"method": "contextual"},
+    "background_normalization": {"method": "morph_close", "adaptive_kernel": True},
+}
+
+
+@lru_cache(maxsize=None)
+def _threshold_probe(frozen):
+    return fixtures.threshold_probe(**dict(frozen))
+
+
+def _threshold_overrides(variant, with_stage2):
+    overrides = {**NO_GEOMETRY, **THRESHOLD_VARIANTS[variant]}
+    if with_stage2:
+        overrides.update(STAGE2_ALTERNATIVES)
+    return overrides
+
+
+@lru_cache(maxsize=None)
+def threshold_stage_cost(variant, profile=PROFILE, with_stage2=False, **probe):
+    """Time and peak memory of the threshold step alone, on the image it receives."""
+    image, _ = _threshold_probe(_freeze(probe))
+    overrides = _threshold_overrides(variant, with_stage2)
+    gray = preprocess_image(image, profile=profile, stage_overrides={**overrides, "threshold": {"enabled": False}})
+    local = {**_default_local_threshold(), **THRESHOLD_VARIANTS[variant].get("local_threshold", {})}
+    tracemalloc.start()
+    start = time.perf_counter()
+    if local["method"] != "none":
+        apply_local_threshold(gray, **local)
+    elif profile == "printed":
+        apply_otsu_threshold(gray)
+    else:
+        block = 31 if profile == "delicate" else 51
+        apply_adaptive_threshold(gray, block_size=block, constant=5.0 if profile == "delicate" else 8.0)
+    seconds = time.perf_counter() - start
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    return {"seconds": seconds, "peak_mb": peak / 2 ** 20, "pixels": int(gray.size)}
+
+
+def _default_local_threshold():
+    from src.image_enhancement.pipeline_config import DEFAULT_PIPELINE_PARAMETERS
+    return dict(DEFAULT_PIPELINE_PARAMETERS["local_threshold"])
+
+
+@lru_cache(maxsize=None)
+def threshold_eval(variant, profile=PROFILE, with_stage2=False, **probe):
+    """Pixel scores, dots, thick strokes, thin lines and false foreground of one threshold variant."""
+    image, truth = _threshold_probe(_freeze(probe))
+    output, total, _ = run_timed(image, _threshold_overrides(variant, with_stage2), profile=profile)
+    ink = output_ink(output, image.shape)
+    lines = {}
+    for line in truth["lines"]:
+        x0, y0, x1, y1 = line["box"]
+        if not truth["ink"][y0:y1, x0:x1].any():
+            continue          # a 1 px line can vanish from the ground truth when scaled below 1x
+        lines[(line["contrast"], line["thickness"])] = float(ink[max(0, y0 - 1):y1 + 1, x0:x1].any(axis=0).mean())
+    paper, stains = truth["paper"], truth["stains"]
+    plain_paper = paper & ~stains
+    return {
+        **pixel_scores(ink, truth["ink"]),
+        "dot_recall": float(np.mean([_present(ink, cx, cy, r) for cx, cy, r in truth["dots"]])),
+        "bar_fill": _bar_fill(ink, truth["bars"]),
+        "lines": lines,
+        "faint_line_recall": min(v for (share, _), v in lines.items() if share < 0.5),
+        "false_fg_paper": float(ink[plain_paper].mean()),
+        "false_fg_stains": float(ink[stains].mean()) if stains.any() else 0.0,
+        "split_rate": split_rate(ink, truth["text"]),
+        "seconds_total": total,
+    }

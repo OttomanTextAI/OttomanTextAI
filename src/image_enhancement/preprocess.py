@@ -9,6 +9,11 @@ import numpy as np
 import cv2
 
 from src.image_enhancement.deskew import deskew_image
+from src.image_enhancement.deskew_robust import (
+    DEFAULT_ROBUST_DESKEW,
+    deskew_image_robust,
+)
+from src.image_enhancement.threshold_local import apply_local_threshold
 from src.image_enhancement.perspective import correct_perspective
 
 
@@ -1123,7 +1128,20 @@ def _preprocess_image(
     else:
         perspective_corrected_image = orientation_corrected_image.copy()
 
-    if stages.enabled("deskew", True):
+    deskew_config = stages.params("deskew", pipeline_parameters["deskew"])
+
+    if stages.enabled("deskew", True) and deskew_config["method"] == "robust":
+        t = time.perf_counter()
+        deskewed_image, deskew_info = deskew_image_robust(
+            perspective_corrected_image,
+            **{key: deskew_config[key] for key in DEFAULT_ROBUST_DESKEW},
+        )
+        if deskewed_image is perspective_corrected_image:
+            deskewed_image = perspective_corrected_image.copy()
+        perf_log("deskew", time.perf_counter() - t, method="robust",
+                 estimator=deskew_info["estimator"], rotated=deskew_info["rotated"])
+        debug_log("[DEBUG] deskew:", deskew_info, flush=True)
+    elif stages.enabled("deskew", True):
         try:
             deskewed_image = deskew_image(
                 perspective_corrected_image
@@ -1542,7 +1560,18 @@ def _preprocess_image(
     save_debug_image(f"{normalized_profile}_00_before_threshold", line_cleaned_image)
     t = time.perf_counter()
 
-    if normalized_threshold_method == "otsu":
+    local_threshold_config = stages.params(
+        "local_threshold",
+        pipeline_parameters["local_threshold"],
+    )
+
+    if local_threshold_config["method"] != "none":
+        binary_image, threshold_info = apply_local_threshold(
+            line_cleaned_image,
+            **local_threshold_config,
+        )
+        debug_log("[DEBUG] local threshold:", threshold_info, flush=True)
+    elif normalized_threshold_method == "otsu":
         binary_image = apply_otsu_threshold(
             line_cleaned_image
         )
@@ -1557,7 +1586,9 @@ def _preprocess_image(
             ],
         )
 
-    perf_log("base_threshold", time.perf_counter() - t)
+    perf_log("base_threshold", time.perf_counter() - t,
+             method=local_threshold_config["method"] if local_threshold_config["method"] != "none"
+             else normalized_threshold_method)
 
     save_debug_image(f"{normalized_profile}_00_after_threshold", binary_image)
 

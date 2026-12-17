@@ -18,12 +18,19 @@ of the default pipeline keep their markers; the same assertions on the
 alternative run here as normal regression tests ("fixed by alternative").
 Detailed comparisons are in tests/test_image_enhancement_alternatives.py.
 
+Stage 3 added the same for deskew (deskew.method = robust) and
+thresholding (local_threshold.method = hybrid), and measured two further
+issues of the defaults (legacy deskew on larger angles and tiny angles;
+fold-line removal cutting word baselines).
+
 Numbers in the reasons were measured with OpenCV 5.0.0 / NumPy 2.4.6
 (scripts/image_enhancement/measure_quality.py prints the full table).
 """
 
 import pytest
 
+import image_enhancement_comparison as comparison
+import image_enhancement_fixtures as fixtures
 import image_enhancement_quality as quality
 
 KNOWN = "KNOWN ISSUE (measured, not fixed yet): "
@@ -72,6 +79,11 @@ def test_delicate_keeps_thick_strokes_filled(width):
     assert quality.thick_stroke_fill("delicate")[width] >= 0.9
 
 
+@pytest.mark.parametrize("width", [16, 24, 40])
+def test_fixed_by_alternative_hybrid_threshold_keeps_delicate_strokes_filled(width):
+    assert quality.thick_stroke_fill("delicate", variant="hybrid_threshold")[width] >= 0.9
+
+
 @known_issue("printed-degraded hollows strokes >= 24 px wide (core fill 0.23 at 24 px); "
              "cause: background_normalization kernel_size 31 flattens wide strokes. "
              "Default unchanged; fixed by method=morph_close + adaptive_kernel (see below)")
@@ -86,10 +98,15 @@ def test_fixed_by_alternative_morph_close_keeps_thick_strokes_filled():
 
 @known_issue("printed-degraded hollows 40 px strokes (core fill 0 by default, 0.55 with "
              "morph_close + adaptive kernel, 0.54 with background normalization off); remaining "
-             "cause: adaptive threshold block_size 51 (thresholding not changed in this stage)")
+             "cause: adaptive threshold block_size 51. Fixed by morph_close + local_threshold hybrid")
 @pytest.mark.parametrize("variant", ["default", "morph_close_adaptive"])
 def test_printed_degraded_keeps_very_thick_strokes_filled(variant):
     assert quality.thick_stroke_fill("printed-degraded", variant=variant)[40] >= 0.9
+
+
+def test_fixed_by_alternative_morph_close_and_hybrid_threshold_fill_40px_strokes():
+    fill = quality.thick_stroke_fill("printed-degraded", variant="morph_close_hybrid")
+    assert min(fill.values()) >= 0.9, fill
 
 
 @pytest.mark.parametrize("profile", ["printed", "manuscript"])
@@ -139,6 +156,42 @@ def test_deskew_fills_corners_with_the_paper_tone():
     assert quality.deskew_ink_kept(4.0)["white_fill_ratio"] < 0.001
 
 
+@pytest.mark.parametrize("angle", [2.0, 4.0, 6.0])
+def test_fixed_by_alternative_robust_deskew_keeps_all_ink(angle):
+    # skew_page(crop=True) is the same situation as skew_probe: text into the corners
+    assert comparison.deskew_eval("robust", angle)["ink_cropped"] == 0.0
+
+
+def test_fixed_by_alternative_robust_deskew_fills_corners_with_the_paper_tone():
+    output, info = comparison.deskew_image_robust(fixtures.skew_probe(4.0))
+    assert info["rotated"] and (comparison.cv2.cvtColor(output, comparison.cv2.COLOR_BGR2GRAY) >= 254).mean() < 0.001
+
+
+@known_issue("legacy deskew on larger angles: on a tightly cropped page at 6 degrees too few "
+             "text lines stay inside the frame and nothing is rotated; at 10 degrees the "
+             "estimate is 3.7 degrees off")
+@pytest.mark.parametrize("angle", [6.0, 10.0])
+def test_legacy_deskew_corrects_larger_angles(angle):
+    assert comparison.deskew_eval("legacy", angle)["residual_skew"] <= 0.5
+
+
+@pytest.mark.parametrize("angle", [0.5, 1.0, 2.0, 4.0, 6.0, 10.0])
+def test_fixed_by_alternative_robust_deskew_corrects_larger_angles(angle):
+    assert comparison.deskew_eval("robust", angle)["residual_skew"] <= 0.2
+
+
+@known_issue("legacy deskew rotates for tiny angles (0.2 degrees here), which only resamples "
+             "the page: thin strokes lose dark pixels and corners turn white")
+def test_legacy_deskew_does_not_rotate_tiny_angles():
+    assert not comparison.deskew_eval("legacy", 0.2)["rotated"]
+
+
+def test_fixed_by_alternative_robust_deskew_does_not_rotate_tiny_angles():
+    for angle in (0.0, 0.2):
+        result = comparison.deskew_eval("robust", angle)
+        assert not result["rotated"] and result["unchanged"]
+
+
 def test_control_deskew_estimates_the_angle_direction():
     for angle in (2.0, 4.0):
         estimated = quality.deskew_ink_kept(angle)["estimated_angle"]
@@ -163,3 +216,21 @@ def test_control_auto_choice_is_near_best_on_other_probes(name):
 def test_control_auto_choice_is_stable_under_small_brightness_changes(name):
     choices = quality.auto_stability(name)
     assert len(set(choices.values())) == 1, choices
+
+
+# --- fold-line removal cuts word baselines (found in stage 3) -----------------------
+
+@known_issue("printed-degraded fold-line removal deletes the long horizontal baseline strokes "
+             "of words: 21 % of the letter components of a clean page are split, recall drops "
+             "from 0.985 to 0.951 (0.432 split on the speckle probe); not changed in this stage")
+def test_fold_line_removal_keeps_word_baselines():
+    image, truth = fixtures.auto_probe("clean")
+    ink = quality.output_ink(quality.run(image, "printed-degraded", quality.NO_GEOMETRY), image.shape)
+    assert comparison.split_rate(ink, truth) <= 0.02
+
+
+def test_control_baselines_are_kept_without_fold_line_removal():
+    image, truth = fixtures.auto_probe("clean")
+    overrides = {**quality.NO_GEOMETRY, "fold_line_removal": {"enabled": False}}
+    ink = quality.output_ink(quality.run(image, "printed-degraded", overrides), image.shape)
+    assert comparison.split_rate(ink, truth) <= 0.02

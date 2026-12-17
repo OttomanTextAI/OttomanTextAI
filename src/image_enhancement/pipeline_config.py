@@ -57,6 +57,38 @@ DEFAULT_PIPELINE_PARAMETERS: dict[str, dict[str, Any]] = {
         "max_aspect_ratio": 4.0,
         "min_relative_darkness": 0.65,
     },
+    # "legacy": deskew_image() unchanged (default). "robust": angle
+    # confidence, projection-profile fallback, no rotation below min_angle,
+    # expanded canvas, paper-tone fill (deskew_robust.py). Evaluation only.
+    "deskew": {
+        "method": "legacy",
+        "estimator": "auto",
+        "min_angle": 0.3,
+        "canvas": "expand",
+        "fill": "paper",
+        "min_confidence": 0.5,
+        "max_angle": 15.0,
+        "refine": True,
+    },
+    # "none": the configured Otsu / adaptive threshold (default). Otherwise
+    # gaussian | sauvola | wolf | hysteresis with a window adapted to line
+    # height and stroke width (threshold_local.py). Evaluation only.
+    "local_threshold": {
+        "method": "none",
+        "window": 51,
+        "adaptive_window": True,
+        "min_window": 15,
+        "line_factor": 1.5,
+        "stroke_factor": 3.0,
+        "max_window_ratio": 0.5,
+        "constant": 10.0,
+        "sauvola_k": 0.2,
+        "sauvola_r": 128.0,
+        "wolf_k": 0.5,
+        "hysteresis_strong_k": 0.3,
+        "hysteresis_weak_k": 0.05,
+        "hysteresis_contrast": 0.0,
+    },
 }
 
 
@@ -154,7 +186,32 @@ Validator = Callable[[str, Any], None]
 STAGES: dict[str, dict[str, Validator]] = {
     "orientation": {},
     "perspective": {},
-    "deskew": {},
+    "deskew": {
+        "method": _choice("legacy", "robust"),
+        "estimator": _choice("auto", "contour", "projection"),
+        "min_angle": _non_negative_number,
+        "canvas": _choice("expand", "same"),
+        "fill": _choice("paper", "white"),
+        "min_confidence": _unit_interval,
+        "max_angle": _positive_number,
+        "refine": _bool,
+    },
+    "local_threshold": {
+        "method": _choice("none", "gaussian", "sauvola", "wolf", "hysteresis", "hybrid"),
+        "window": _odd_block_size,
+        "adaptive_window": _bool,
+        "min_window": _odd_block_size,
+        "line_factor": _positive_number,
+        "stroke_factor": _positive_number,
+        "max_window_ratio": _ratio,
+        "constant": _number,
+        "sauvola_k": _ratio,
+        "sauvola_r": _positive_number,
+        "wolf_k": _ratio,
+        "hysteresis_strong_k": _ratio,
+        "hysteresis_weak_k": _unit_interval,
+        "hysteresis_contrast": _non_negative_number,
+    },
     "text_region_crop": {
         "horizontal_kernel_width": _positive_int,
         "vertical_kernel_height": _positive_int,

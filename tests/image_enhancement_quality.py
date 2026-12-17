@@ -39,6 +39,9 @@ VARIANTS = {
     "default": {},
     "contextual_speckle": {"speckle_removal_v4": {"method": "contextual"}},
     "morph_close_adaptive": {"background_normalization": {"method": "morph_close", "adaptive_kernel": True}},
+    "hybrid_threshold": {"local_threshold": {"method": "hybrid"}},
+    "morph_close_hybrid": {"background_normalization": {"method": "morph_close", "adaptive_kernel": True},
+                           "local_threshold": {"method": "hybrid"}},
 }
 
 

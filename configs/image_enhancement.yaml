@@ -130,6 +130,35 @@ pipeline:
     min_fill_ratio: 0.3           # contextual: shape of dots / harakat
     max_aspect_ratio: 4.0
     min_relative_darkness: 0.65   # contextual: 0 = local paper, 1 = local text ink
+  # Deskew alternative for evaluation only (deskew_robust.py). legacy keeps
+  # deskew_image() unchanged. (The top-level "deskew:" section below is
+  # not read by the code.)
+  deskew:
+    method: legacy                # legacy | robust
+    estimator: auto               # robust: auto | contour | projection
+    min_angle: 0.3                # robust: no rotation below this angle (degrees)
+    canvas: expand                # robust: expand (no cropping) | same
+    fill: paper                   # robust: paper colour | white corners
+    min_confidence: 0.5           # robust: below this an estimate is not trusted
+    max_angle: 15.0               # robust: search range (degrees)
+    refine: true                  # robust: refine the contour angle with the projection profile
+  # Local threshold alternatives for evaluation only (threshold_local.py).
+  # none keeps the profile's Otsu / adaptive threshold.
+  local_threshold:
+    method: none                  # none | gaussian | sauvola | wolf | hysteresis | hybrid
+    window: 51                    # fixed window (odd) when adaptive_window is false
+    adaptive_window: true         # window from line height and widest stroke
+    min_window: 15
+    line_factor: 1.5              # window >= factor * line height
+    stroke_factor: 3.0            # window >= factor * widest stroke
+    max_window_ratio: 0.5         # window <= share of the short side
+    constant: 10.0                # gaussian / hybrid: value subtracted from the local mean
+    sauvola_k: 0.2
+    sauvola_r: 128.0
+    wolf_k: 0.5
+    hysteresis_strong_k: 0.3      # strict threshold: certain ink
+    hysteresis_weak_k: 0.05       # lenient threshold: kept when connected to certain ink
+    hysteresis_contrast: 0.0      # >0: also certain ink this many grey levels below the local mean
 
 deskew:
   minimum_text_line_count: 2

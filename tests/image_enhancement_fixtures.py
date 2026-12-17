@@ -418,3 +418,105 @@ def illumination_probe(illumination=80.0, stroke=3, ink=40.0, background=225.0, 
     image = _finish(page, rng, noise=noise_sigma)
     distance = cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 3)
     return image, {"text": mask, "paper": distance > 3, "bars": bar_boxes}
+
+
+# ---------------------------------------------------------------------------
+# probes for deskew and threshold alternatives (stage 3)
+# ---------------------------------------------------------------------------
+
+def skew_page(angle, scale=1.0, ink=25.0, background=238.0, stroke=3, crop=True, seed=14):
+    """
+    Skewed page with a known angle at several resolutions and contrasts.
+
+    crop=True: a taller page is rotated and centre-cropped (text runs into
+    the corners, as skew_probe); crop=False: a page with margins rotated
+    on its own canvas. Returns the image; positive angles turn
+    counter-clockwise, so the correct deskew rotation is -angle.
+    """
+    rng = np.random.default_rng(seed)
+    height, width = PAGE_SIZE
+    big = (int(height * 1.5), width) if crop else PAGE_SIZE
+    layer = np.zeros(big, np.float32)
+    _text_block(layer, rng, ink=1.0, top=30 if crop else 60, bottom=big[0] - (20 if crop else 50),
+                left=50, right=width - 50, line_gap=44, stroke=stroke)
+    mask = _scaled_mask(layer > 0.5, scale)
+    page = _paper(mask.shape, background, rng, texture=1.0)
+    page[mask] = ink
+    image = _rotate(_finish(page, rng, noise=2.0), angle, fill=background)
+    if crop:
+        out_h = int(round(height * scale))
+        top = (image.shape[0] - out_h) // 2
+        image = image[top:top + out_h]
+    return image
+
+
+def threshold_probe(scale=1.0, stroke=3, ink=40.0, background=225.0, illumination=60.0, texture=4.0,
+                    noise_sigma=3.0, stains=True, seed=51):
+    """
+    One page with every structure a threshold must keep or reject.
+
+      top band     filled strokes 8, 16, 24, 40 px wide          truth["bars"]
+      line band    60 px lines, 1 and 2 px thick, at full, 60 % and 37 %
+                   of the ink-paper contrast                     truth["lines"]
+      text block   words with dots / harakat                     truth["dots"]
+      paper        texture, stains without ink (darkening up to 40 grey
+                   levels), uneven illumination                  truth["paper"], truth["stains"]
+
+    truth["ink"] is the union of all ink. Sizes scale with `scale`.
+    """
+    rng = np.random.default_rng(seed)
+    text, masks = text_mask(seed, stroke=stroke)
+    text = text.copy()
+    text[:180] = False
+    dots = [(cx, cy, r) for cx, cy, r in masks["dots"] if cy >= 186]
+    bars_mask = np.zeros(PAGE_SIZE, bool)
+    bars, x = [], 40
+    for width in (8, 16, 24, 40):
+        length = min(100, max(40, 3 * width))
+        bars_mask[30:30 + width, x:x + length] = True
+        bars.append((x, 30, x + length, 30 + width))
+        x += length + 30
+    lines, line_masks = [], []
+    y = 110
+    for share in (1.0, 0.6, 0.37):
+        x0 = 60
+        for thickness in (1, 2):
+            line = np.zeros(PAGE_SIZE, bool)
+            line[y:y + thickness, x0:x0 + 60] = True
+            line_masks.append((share, line))
+            lines.append({"box": (x0, y, x0 + 60, y + thickness), "contrast": share, "thickness": thickness})
+            x0 += 90
+        y += 20
+
+    def scaled(m):
+        return _scaled_mask(m, scale)
+
+    def box(b):
+        return tuple(int(round(v * scale)) for v in b)
+
+    text_s, bars_s = scaled(text), scaled(bars_mask)
+    shape = text_s.shape
+    page = _paper(shape, background, rng, texture=texture)
+    page[text_s | bars_s] = ink
+    all_ink = text_s | bars_s
+    for share, line in line_masks:
+        line_s = scaled(line)
+        page[line_s] = background - share * (background - ink)
+        all_ink |= line_s
+    height, width = shape
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+    stain_depth = np.zeros(shape, np.float32)
+    if stains:
+        for cx, cy, radius, depth in ((0.78, 0.25, 0.06, 40.0), (0.3, 0.7, 0.08, 35.0), (0.7, 0.75, 0.05, 40.0)):
+            stain_depth += depth * np.exp(-(((xs - cx * width) ** 2 + (ys - cy * height) ** 2)
+                                            / (2.0 * (radius * width) ** 2)))
+    page -= stain_depth + illumination * (xs / width) * (ys / height)
+    image = _finish(page, rng, noise=noise_sigma)
+    distance = cv2.distanceTransform((~all_ink).astype(np.uint8), cv2.DIST_L2, 3)
+    paper = distance > 3
+    return image, {
+        "ink": all_ink, "text": text_s, "paper": paper, "stains": paper & (stain_depth > 12),
+        "dots": [(int(round(cx * scale)), int(round(cy * scale)), r * scale) for cx, cy, r in dots],
+        "bars": [box(b) for b in bars],
+        "lines": [{**line, "box": box(line["box"])} for line in lines],
+    }

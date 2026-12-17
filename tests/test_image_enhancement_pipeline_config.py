@@ -175,6 +175,25 @@ def test_printed_degraded_stages_can_be_tested_alone(page):
     ({"background_normalization": {"adaptive_kernel": "yes"}}, TypeError),
     ({"background_normalization": {"max_kernel_ratio": 2}}, ValueError),
     ({"background_normalization": {"working_max_kernel": 0}}, ValueError),
+    ({"deskew": {"method": "hough"}}, ValueError),
+    ({"deskew": {"estimator": "fft"}}, ValueError),
+    ({"deskew": {"min_angle": -0.1}}, ValueError),
+    ({"deskew": {"min_confidence": 2}}, ValueError),
+    ({"deskew": {"max_angle": 0}}, ValueError),
+    ({"deskew": {"canvas": "crop"}}, ValueError),
+    ({"deskew": {"fill": "black"}}, ValueError),
+    ({"deskew": {"refine": "yes"}}, TypeError),
+    ({"local_threshold": {"method": "niblack"}}, ValueError),
+    ({"local_threshold": {"window": 20}}, ValueError),
+    ({"local_threshold": {"min_window": 1}}, ValueError),
+    ({"local_threshold": {"adaptive_window": 1}}, TypeError),
+    ({"local_threshold": {"line_factor": 0}}, ValueError),
+    ({"local_threshold": {"max_window_ratio": 1.5}}, ValueError),
+    ({"local_threshold": {"sauvola_k": 0}}, ValueError),
+    ({"local_threshold": {"sauvola_r": -1}}, ValueError),
+    ({"local_threshold": {"hysteresis_weak_k": 1.5}}, ValueError),
+    ({"local_threshold": {"hysteresis_contrast": -5}}, ValueError),
+    ({"local_threshold": {"constant": "10"}}, TypeError),
 ])
 def test_invalid_overrides_are_rejected_before_processing(overrides, error):
     with pytest.raises(error):
@@ -216,6 +235,15 @@ def test_yaml_documents_the_production_defaults_of_the_alternatives():
     assert CONFIG["enhancement"]["background_normalization"]["method"] == "gaussian"
     assert CONFIG["enhancement"]["background_normalization"]["adaptive_kernel"] is False
     assert CONFIG["pipeline"]["speckle_removal_v4"]["method"] == "area"
+    assert CONFIG["pipeline"]["deskew"]["method"] == "legacy"
+    assert CONFIG["pipeline"]["local_threshold"]["method"] == "none"
+
+
+@pytest.mark.parametrize("mode", ["printed", "printed-degraded", "delicate", "manuscript"])
+def test_alternatives_set_to_their_defaults_keep_the_output(page, default_outputs, mode):
+    overrides = {"deskew": {"method": "legacy"}, "local_threshold": {"method": "none"}}
+    assert np.array_equal(preprocess_image(page, profile=mode, stage_overrides=overrides),
+                          default_outputs[mode])
 
 
 @pytest.mark.parametrize("key", ["method", "adaptive_kernel", "resolution_ratio", "stroke_width_factor",
