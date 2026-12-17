@@ -14,6 +14,17 @@ from src.image_enhancement.deskew_robust import (
     deskew_image_robust,
 )
 from src.image_enhancement.threshold_local import apply_local_threshold
+from src.image_enhancement.stain_removal import (
+    DEFAULT_STAIN_OPTIONS,
+    colour_contrast_gray,
+    suppress_stains_alternative,
+)
+from src.image_enhancement.bleed_through_classify import (
+    DEFAULT_BLEED_OPTIONS,
+    suppress_bleed_through_classified,
+)
+from src.image_enhancement.contrast_stretch import background_stretch
+from src.image_enhancement.fold_lines import remove_fold_lines_geometric
 from src.image_enhancement.perspective import correct_perspective
 
 
@@ -1029,6 +1040,7 @@ def _preprocess_image(
     })
 
     clahe_config = stages.params("clahe", {
+        "method": "clahe",
         **enhancement_config["clahe"],
         **profile_config.get("clahe", {}),
     })
@@ -1043,9 +1055,10 @@ def _preprocess_image(
 
     validate_stage_parameters("background_normalization", background_config)
 
-    stain_config = stages.params("stain_suppression", enhancement_config[
-    "stain_suppression"
-    ])
+    stain_config = stages.params("stain_suppression", {
+        **DEFAULT_STAIN_OPTIONS,
+        **enhancement_config["stain_suppression"],
+    })
     
     morphology_config = stages.params("morphology", enhancement_config[
     "morphology"
@@ -1064,9 +1077,10 @@ def _preprocess_image(
     ])
 
 
-    bleed_through_config = stages.params("bleed_through", enhancement_config[
-    "bleed_through"
-    ])
+    bleed_through_config = stages.params("bleed_through", {
+        **DEFAULT_BLEED_OPTIONS,
+        **enhancement_config["bleed_through"],
+    })
 
     line_removal_config = stages.params("line_removal", enhancement_config[
         "line_removal"
@@ -1419,9 +1433,21 @@ def _preprocess_image(
             perf_log("remove_long_artifacts", time.perf_counter() - t)
 
 
-    grayscale_image = convert_to_grayscale(
-        text_region_image
-    )
+    grayscale_config = stages.params("grayscale", pipeline_parameters["grayscale"])
+
+    if grayscale_config["method"] == "colour_contrast":
+        t = time.perf_counter()
+        grayscale_image, grayscale_info = colour_contrast_gray(
+            text_region_image,
+            colour_gain=grayscale_config["colour_gain"],
+            chroma_contrast=grayscale_config["chroma_contrast"],
+        )
+        perf_log("grayscale", time.perf_counter() - t, method="colour_contrast")
+        debug_log("[DEBUG] grayscale:", grayscale_info, flush=True)
+    else:
+        grayscale_image = convert_to_grayscale(
+            text_region_image
+        )
 
     if stages.enabled("denoise", True):
         denoised_image = reduce_noise(
@@ -1478,7 +1504,22 @@ def _preprocess_image(
 
     bleed_suppressed_image = normalized_image
 
-    if stages.enabled("bleed_through", profile_config["bleed_through_enabled"]):
+    bleed_enabled = stages.enabled("bleed_through", profile_config["bleed_through_enabled"])
+
+    if bleed_enabled and bleed_through_config["method"] == "classify":
+        t = time.perf_counter()
+        bleed_suppressed_image, bleed_info = suppress_bleed_through_classified(
+            normalized_image,
+            colour_image=text_region_image,
+            **{
+                key: bleed_through_config[key]
+                for key in DEFAULT_BLEED_OPTIONS
+                if key != "method"
+            },
+        )
+        perf_log("bleed_through", time.perf_counter() - t, method="classify")
+        debug_log("[DEBUG] bleed-through:", bleed_info, flush=True)
+    elif bleed_enabled:
        bleed_suppressed_image = suppress_bleed_through(
         normalized_image,
         background_kernel_size=bleed_through_config[
@@ -1503,9 +1544,24 @@ def _preprocess_image(
             bleed_suppressed_image
         )
 
-    if stages.enabled("stain_suppression", profile_config[
-            "stain_suppression_enabled"
-        ]):
+    stain_enabled = stages.enabled("stain_suppression", profile_config[
+        "stain_suppression_enabled"
+    ])
+
+    if stain_enabled and stain_config["method"] != "legacy":
+        t = time.perf_counter()
+        stain_suppressed_image, stain_info = suppress_stains_alternative(
+            bleed_suppressed_image,
+            colour_image=text_region_image,
+            **{
+                key: value
+                for key, value in stain_config.items()
+                if key != "kernel_size"
+            },
+        )
+        perf_log("stain_suppression", time.perf_counter() - t, method=stain_config["method"])
+        debug_log("[DEBUG] stain removal:", stain_info, flush=True)
+    elif stain_enabled:
 
         stain_suppressed_image = suppress_stains(
                 bleed_suppressed_image,
@@ -1516,7 +1572,19 @@ def _preprocess_image(
 
     enhanced_image = stain_suppressed_image
 
-    if stages.enabled("clahe", profile_config["clahe_enabled"]):
+    clahe_enabled = stages.enabled("clahe", profile_config["clahe_enabled"])
+
+    if clahe_enabled and clahe_config["method"] == "background_stretch":
+        t = time.perf_counter()
+        enhanced_image, contrast_info = background_stretch(
+            stain_suppressed_image,
+            deadband=clahe_config.get("deadband", 3.0),
+            gamma=clahe_config.get("gamma", 0.75),
+            ink_percentile=clahe_config.get("ink_percentile", 90.0),
+        )
+        perf_log("contrast", time.perf_counter() - t, method="background_stretch")
+        debug_log("[DEBUG] contrast:", contrast_info, flush=True)
+    elif clahe_enabled:
         enhanced_image = apply_clahe(
             stain_suppressed_image,
             clip_limit=clahe_config[
@@ -1620,7 +1688,20 @@ def _preprocess_image(
     # Fold / artifact removal
     # -----------------------------------------
 
-    if (
+    fold_geometric = fold_line_config.get("method", "legacy") == "geometric"
+
+    if stages.enabled("fold_line_removal", is_printed_degraded) and fold_geometric:
+        # the geometric method also runs without a text-protection mask, so
+        # it can be switched on in other profiles for evaluation
+        t = time.perf_counter()
+        binary_image, fold_info = remove_fold_lines_geometric(
+            binary_image=binary_image,
+            text_mask=text_protection_mask,
+            **{key: value for key, value in fold_line_config.items() if key != "method"},
+        )
+        perf_log("fold_line_removal", time.perf_counter() - t, method="geometric")
+        debug_log("[DEBUG] fold lines:", fold_info, flush=True)
+    elif (
         stages.enabled("fold_line_removal", is_printed_degraded)
         and text_protection_mask is not None
     ):

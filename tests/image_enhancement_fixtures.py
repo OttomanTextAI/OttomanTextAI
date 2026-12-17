@@ -520,3 +520,189 @@ def threshold_probe(scale=1.0, stroke=3, ink=40.0, background=225.0, illuminatio
         "bars": [box(b) for b in bars],
         "lines": [{**line, "box": box(line["box"])} for line in lines],
     }
+
+
+# ---------------------------------------------------------------------------
+# probe for stain, bleed-through, fold-line and contrast alternatives (stage 4)
+#
+# Evaluation only, never training data. Every layer is drawn separately, so
+# the clean ink mask and the mask of every degradation are known exactly.
+# ---------------------------------------------------------------------------
+
+PAPER_BGR = (200.0, 228.0, 238.0)          # cream paper
+INK_BGR = (38.0, 36.0, 44.0)               # near-black ink
+HEADING_BGR = {
+    "red": (40.0, 45.0, 175.0),            # rubric heading, dark in luminance
+    "orange": (130.0, 190.0, 250.0),       # faded heading, little luminance contrast
+}
+STAIN_ABSORPTION = {
+    "yellow": (0.42, 0.16, 0.05),          # share of each channel absorbed at full density
+    "brown": (0.50, 0.40, 0.28),
+}
+BLEED_ABSORPTION = (0.30, 0.26, 0.20)      # ink from the back seen through the paper
+
+
+def _kashida_word(canvas, x, y, width, ink, rng, stroke=3, masks=None):
+    """A word stretched by a long kashida: letters only near both ends of a long baseline."""
+    left = x - width
+    cv2.line(canvas, (left, y), (x, y), ink, stroke)
+    for position in (x - 5, x - 14, left + 12, left + 4):
+        height = int(rng.integers(8, 22))
+        cv2.line(canvas, (position, y), (position, y - height), ink, stroke)
+    cv2.circle(canvas, (left + 8, y - 28), 2, ink, -1)
+    if masks is not None:
+        masks["dots"].append((left + 8, y - 28, 2.0))
+        masks["kashida"].append((left, y - stroke, x, y + stroke + 1))
+
+
+def _degradation_text(seed, stroke=3):
+    """Ground-truth layers of the front side: text, kashida words, faint words, headings."""
+    rng = np.random.default_rng(seed)
+    text = np.zeros(PAGE_SIZE, np.float32)
+    masks = {"dots": [], "kashida": []}
+    height, width = PAGE_SIZE
+    for line_index, y in enumerate(range(110, height - 40, 44)):
+        x = width - 40
+        word_index = 0
+        while x > 70:
+            if line_index in (1, 4) and word_index == 1:
+                word_width = 190 if line_index == 1 else 150
+                if x - word_width < 40:
+                    break
+                _kashida_word(text, x, y, word_width, 1.0, rng, stroke=stroke, masks=masks)
+            else:
+                word_width = int(rng.integers(30, 80))
+                if x - word_width < 40:
+                    break
+                _word(text, x, y, word_width, 1.0, rng, stroke=stroke, masks=masks)
+            x -= word_width + int(rng.integers(10, 18))
+            word_index += 1
+    text_mask = text > 0.5
+    faint = np.zeros(PAGE_SIZE, bool)
+    faint[240:300, 40:260] = True               # two lines of faded words
+    faint &= text_mask
+    headings = {}
+    for name, (x0, x1) in (("red", (360, 600)), ("orange", (60, 300))):
+        layer = np.zeros(PAGE_SIZE, np.float32)
+        x = x1
+        while x > x0 + 30:
+            word_width = int(rng.integers(40, 70))
+            _word(layer, x, 52, word_width, 1.0, rng, stroke=stroke + 1)
+            x -= word_width + 14
+        headings[name] = layer > 0.5
+    return text_mask, faint, headings, masks
+
+
+def _irregular_stain(shape, cx, cy, radius, rng, rim=0.0):
+    """Stain density 0..1: a blob with a ragged edge, optionally a darker tide-line rim."""
+    height, width = shape
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+    angle = np.arctan2(ys - cy, xs - cx)
+    edge = np.ones_like(angle)
+    for harmonic in (2, 3, 5, 7):
+        edge += rng.uniform(0.05, 0.14) * np.cos(harmonic * angle + rng.uniform(0, 2 * np.pi))
+    distance = np.hypot(xs - cx, ys - cy) / (radius * edge)
+    density = np.clip((1.15 - distance) / 0.35, 0.0, 1.0) ** 1.5
+    density = cv2.GaussianBlur(density, (0, 0), 2.0)
+    if rim:
+        ring = np.exp(-((distance - 1.0) ** 2) / (2 * 0.025 ** 2)) * rim
+        density = np.clip(density + ring, 0.0, 1.0)
+    return density
+
+
+def degradation_probe(colour=True, stains=True, bleed=True, folds=True, illumination=50.0, texture=4.0,
+                      noise_sigma=2.5, bleed_strength=0.55, bleed_blur=1.8, bleed_shift=(9, -13), faint_share=0.35,
+                      scale=1.0, seed=61):
+    """
+    Page with the degradations of stage 4 and a clean reference for each.
+
+      text        words with dots / harakat, two kashida words, two lines of faded words
+      headings    a dark red and a faded orange heading (little luminance contrast)
+      stains      a large irregular brown stain with a tide-line rim, a yellow stain,
+                  a small dark brown spot; real text runs through them
+      bleed       mirrored text of another page, blurred and brownish; bleed_shift
+                  (rows, columns) places it on the front lines (default) or
+                  between them (e.g. (22, -13))
+      folds       one horizontal and one vertical fold line across the whole page
+      paper       texture, noise, uneven light
+
+    colour=False gives the same page converted to grey (B = G = R), for
+    methods that must not depend on colour. Returns (image, truth) where
+    truth["ink"] is the clean ink mask (front text and headings) and the other
+    masks mark paper pixels that must stay white.
+    """
+    rng = np.random.default_rng(seed)
+    text, faint, headings, masks = _degradation_text(seed)
+    height, width = PAGE_SIZE
+
+    stain_fields = []
+    if stains:
+        stain_fields = [
+            ("brown", _irregular_stain(PAGE_SIZE, 450, 300, 95, rng, rim=0.55), 0.85),
+            ("yellow", _irregular_stain(PAGE_SIZE, 170, 360, 80, rng), 0.9),
+            ("brown", _irregular_stain(PAGE_SIZE, 560, 140, 22, rng), 0.75),
+        ]
+    back, _ = text_mask(seed + 7)
+    back = back[:, ::-1].astype(np.float32)
+    back = np.roll(back, tuple(bleed_shift), axis=(0, 1))
+    bleed_field = cv2.GaussianBlur(back, (0, 0), bleed_blur) * bleed_strength if bleed else np.zeros(PAGE_SIZE, np.float32)
+    fold_mask = np.zeros(PAGE_SIZE, bool)
+    if folds:
+        fold_mask[245:247, :] = True
+        fold_mask[:, 236:238] = True
+
+    def resize(layer, interpolation=cv2.INTER_LINEAR):
+        if scale == 1:
+            return layer
+        size = (int(round(width * scale)), int(round(height * scale)))
+        return cv2.resize(layer, size, interpolation=interpolation)
+
+    text_s, faint_s, fold_s = (_scaled_mask(m, scale) for m in (text, faint, fold_mask))
+    headings_s = {name: _scaled_mask(m, scale) for name, m in headings.items()}
+    bleed_s = resize(bleed_field)
+    stains_s = [(kind, resize(field), strength) for kind, field, strength in stain_fields]
+    shape = text_s.shape
+    h_s, w_s = shape
+
+    page = np.stack([_paper(shape, level, rng, texture=texture) for level in PAPER_BGR], axis=2)
+    stain_density = np.zeros(shape, np.float32)
+    for kind, field, strength in stains_s:
+        absorb = np.asarray(STAIN_ABSORPTION[kind], np.float32)
+        page *= 1.0 - (field * strength)[:, :, None] * absorb
+        stain_density = np.maximum(stain_density, field * strength)
+    page *= 1.0 - bleed_s[:, :, None] * np.asarray(BLEED_ABSORPTION, np.float32)
+    if folds:
+        page[fold_s] *= 0.62
+
+    def lay(mask, colour_bgr, alpha_scale=1.0):
+        alpha = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 0.7 * max(1.0, scale)) * alpha_scale
+        page[:] = page * (1.0 - alpha[:, :, None]) + alpha[:, :, None] * np.asarray(colour_bgr, np.float32)
+
+    lay(text_s & ~faint_s, INK_BGR)
+    lay(faint_s, INK_BGR, alpha_scale=faint_share)
+    for name, mask in headings_s.items():
+        lay(mask, HEADING_BGR[name])
+
+    ys, xs = np.mgrid[0:h_s, 0:w_s].astype(np.float32)
+    page -= (illumination * (xs / w_s) * (ys / h_s))[:, :, None]
+    page += rng.normal(0.0, noise_sigma, page.shape).astype(np.float32)
+    image = np.clip(np.rint(page), 0, 255).astype(np.uint8)
+    if not colour:
+        image = cv2.cvtColor(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+
+    heading_any = np.zeros(shape, bool)
+    for mask in headings_s.values():
+        heading_any |= mask
+    ink = text_s | heading_any
+    distance = cv2.distanceTransform((~ink).astype(np.uint8), cv2.DIST_L2, 3)
+    paper = distance > 3
+    return image, {
+        "ink": ink, "text": text_s, "faint": faint_s, "headings": headings_s,
+        "dots": [(int(round(cx * scale)), int(round(cy * scale)), r * scale) for cx, cy, r in masks["dots"]],
+        "kashida": [tuple(int(round(v * scale)) for v in b) for b in masks["kashida"]],
+        "paper": paper,
+        "stains": paper & (stain_density > 0.15) & ~(bleed_s > 0.08) & ~fold_s,
+        "bleed": paper & (bleed_s > 0.12) & ~fold_s,
+        "folds": paper & fold_s,
+        "plain_paper": paper & (stain_density <= 0.05) & (bleed_s <= 0.03) & ~fold_s,
+    }

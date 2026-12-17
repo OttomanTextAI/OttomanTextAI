@@ -23,6 +23,11 @@ thresholding (local_threshold.method = hybrid), and measured two further
 issues of the defaults (legacy deskew on larger angles and tiny angles;
 fold-line removal cutting word baselines).
 
+Stage 4 measured stains, bleed-through, fold lines and colour on
+fixtures.degradation_probe() and added alternatives for them
+(tests/test_image_enhancement_degradations.py); issues of the defaults that
+no alternative fixes yet stay marked here too.
+
 Numbers in the reasons were measured with OpenCV 5.0.0 / NumPy 2.4.6
 (scripts/image_enhancement/measure_quality.py prints the full table).
 """
@@ -234,3 +239,110 @@ def test_control_baselines_are_kept_without_fold_line_removal():
     overrides = {**quality.NO_GEOMETRY, "fold_line_removal": {"enabled": False}}
     ink = quality.output_ink(quality.run(image, "printed-degraded", overrides), image.shape)
     assert comparison.split_rate(ink, truth) <= 0.02
+
+
+def test_fixed_by_alternative_geometric_fold_removal_keeps_word_baselines():
+    image, truth = fixtures.auto_probe("clean")
+    overrides = {**quality.NO_GEOMETRY, "fold_line_removal": {"method": "geometric"}}
+    ink = quality.output_ink(quality.run(image, "printed-degraded", overrides), image.shape)
+    assert comparison.split_rate(ink, truth) <= 0.02
+
+
+# --- stains, bleed-through, fold lines, colour (stage 4) ------------------------------
+
+@known_issue("printed-degraded fold-line removal deletes kashida strokes (recall 0.00 on the "
+             "degradation probe, 42 % of letters split); fixed by fold_line_removal.method=geometric")
+def test_fold_line_removal_keeps_kashida():
+    assert comparison.degradation_eval("default", profile="printed-degraded")["kashida_recall"] >= 0.95
+
+
+def test_fixed_by_alternative_geometric_fold_removal_keeps_kashida():
+    result = comparison.degradation_eval("fold_geometric", profile="printed-degraded")
+    assert result["kashida_recall"] >= 0.95 and result["split_rate"] <= 0.07
+
+
+def test_control_kashida_is_kept_without_fold_line_removal():
+    assert comparison.degradation_eval("fold_off", profile="printed-degraded")["kashida_recall"] >= 0.95
+
+
+@pytest.mark.parametrize("profile", ["printed", "manuscript"])
+@known_issue("the luminance grey conversion (cv2 BGR2GRAY) loses a faded orange heading: recall "
+             "0.00 in printed and manuscript (25 grey levels of contrast); fixed by "
+             "grayscale.method=colour_contrast and stain_suppression.method=lab")
+def test_grey_conversion_keeps_faded_coloured_headings(profile):
+    assert comparison.degradation_eval("default", profile=profile)["heading_recall"]["orange"] >= 0.8
+
+
+@pytest.mark.parametrize("profile", ["printed", "manuscript"])
+@pytest.mark.parametrize("variant", ["gray_colour_contrast", "stain_lab"])
+def test_fixed_by_alternative_colour_keeps_faded_coloured_headings(profile, variant):
+    assert comparison.degradation_eval(variant, profile=profile)["heading_recall"]["orange"] >= 0.8
+
+
+def test_control_dark_red_heading_survives_the_grey_conversion():
+    assert comparison.degradation_eval("default", profile="printed")["heading_recall"]["red"] >= 0.98
+
+
+@pytest.mark.parametrize("profile", ["printed", "delicate", "manuscript"])
+@known_issue("printed / delicate / manuscript keep stains as foreground (6-15 % of the stain area "
+             "on the degradation probe: 0.127 / 0.046 / 0.145); fixed for printed and manuscript by "
+             "stain_suppression.method=lab, delicate not fixed (its adaptive threshold after 2x "
+             "upscaling keeps the stain edges)")
+def test_stains_do_not_become_foreground(profile):
+    assert comparison.degradation_eval("default", profile=profile)["stain_fg"] <= 0.02
+
+
+@pytest.mark.parametrize("profile", ["printed", "manuscript"])
+def test_fixed_by_alternative_lab_stain_removal_removes_stains(profile):
+    result = comparison.degradation_eval("stain_lab", profile=profile)
+    assert result["stain_fg"] <= 0.02 and result["ink_kept"] >= 0.99
+
+
+@known_issue("the legacy stain suppression (closing 31 px, off in every profile) removes stains "
+             "but loses faint ink: faint-word recall 0.91 -> 0.62 in printed; the masked / lab "
+             "alternatives keep more (0.75 / 0.72) but not all - not fixed")
+def test_stain_suppression_keeps_faint_ink():
+    assert comparison.degradation_eval("stain_legacy")["faint_recall"] >= 0.85
+
+
+@pytest.mark.parametrize("profile", ["printed", "delicate"])
+@known_issue("the legacy bleed-through suppression (off in every profile) makes bleed-through "
+             "worse: foreground on bleed-through 0.062 -> 0.096 (printed), 0.202 -> 0.716 "
+             "(delicate); fixed by bleed_through.method=classify (never worse than the stage off)")
+def test_bleed_through_suppression_does_not_add_foreground(profile):
+    default = comparison.degradation_eval("default", profile=profile)
+    assert comparison.degradation_eval("bleed_legacy", profile=profile)["bleed_fg"] <= default["bleed_fg"]
+
+
+@pytest.mark.parametrize("profile", ["printed", "delicate"])
+def test_fixed_by_alternative_classified_bleed_removal_does_not_add_foreground(profile):
+    default = comparison.degradation_eval("default", profile=profile)
+    result = comparison.degradation_eval("bleed_classify", profile=profile)
+    assert result["bleed_fg"] <= default["bleed_fg"] + 0.005
+    assert result["ink_kept"] >= default["ink_kept"] - 0.002
+
+
+@known_issue("bleed-through that touches the front text is kept by every method: delicate keeps "
+             "20 % of it as foreground; the classifier leaves marks it cannot measure apart from "
+             "the front ink, on purpose (no aggressive cleaning) - not fixed")
+def test_bleed_through_next_to_text_is_removed():
+    assert comparison.degradation_eval("bleed_classify", profile="delicate")["bleed_fg"] <= 0.05
+
+
+@known_issue("hybrid threshold after CLAHE on normal printed pages turns paper texture into "
+             "foreground (3.9 % of the paper, F1 0.874 on the textured probe); fixed by switching "
+             "CLAHE off or clahe.method=background_stretch")
+def test_hybrid_threshold_after_clahe_keeps_paper_white():
+    result = comparison.contrast_threshold_eval("clahe_hybrid", texture=8.0, noise_sigma=6.0)
+    assert result["false_fg_paper"] <= 0.01
+
+
+@pytest.mark.parametrize("variant", ["no_clahe_hybrid", "stretch_hybrid"])
+def test_fixed_by_alternative_hybrid_threshold_keeps_paper_white(variant):
+    result = comparison.contrast_threshold_eval(variant, texture=8.0, noise_sigma=6.0)
+    assert result["false_fg_paper"] <= 0.01
+
+
+def test_control_otsu_after_clahe_keeps_paper_white():
+    result = comparison.contrast_threshold_eval("clahe_otsu", texture=8.0, noise_sigma=6.0)
+    assert result["false_fg_paper"] <= 0.01

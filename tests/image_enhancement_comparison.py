@@ -391,7 +391,11 @@ def _default_local_threshold():
 def threshold_eval(variant, profile=PROFILE, with_stage2=False, **probe):
     """Pixel scores, dots, thick strokes, thin lines and false foreground of one threshold variant."""
     image, truth = _threshold_probe(_freeze(probe))
-    output, total, _ = run_timed(image, _threshold_overrides(variant, with_stage2), profile=profile)
+    return _threshold_scores(image, truth, _threshold_overrides(variant, with_stage2), profile)
+
+
+def _threshold_scores(image, truth, overrides, profile):
+    output, total, _ = run_timed(image, overrides, profile=profile)
     ink = output_ink(output, image.shape)
     lines = {}
     for line in truth["lines"]:
@@ -412,3 +416,168 @@ def threshold_eval(variant, profile=PROFILE, with_stage2=False, **probe):
         "split_rate": split_rate(ink, truth["text"]),
         "seconds_total": total,
     }
+
+
+# --- stains, bleed-through, fold lines, contrast (stage 4) ---------------------------------
+
+# Earlier alternatives, combined with the stage-4 methods ("combo" setups).
+EARLIER_ALTERNATIVES = {
+    "deskew": {"method": "robust"},
+    "speckle_removal_v4": {"method": "contextual"},
+    "background_normalization": {"method": "morph_close", "adaptive_kernel": True},
+    "local_threshold": {"method": "hybrid"},
+}
+
+DEGRADATION_VARIANTS = {
+    "default": {},
+    # stages that are off in every profile, switched on with the current algorithm
+    "stain_legacy": {"stain_suppression": {"enabled": True}},
+    "bleed_legacy": {"bleed_through": {"enabled": True}},
+    # stage 4 alternatives
+    "stain_masked": {"stain_suppression": {"enabled": True, "method": "masked"}},
+    "stain_lab": {"stain_suppression": {"enabled": True, "method": "lab"}},
+    "bleed_classify": {"bleed_through": {"enabled": True, "method": "classify"}},
+    "fold_off": {"fold_line_removal": {"enabled": False}},
+    "fold_geometric": {"fold_line_removal": {"method": "geometric"}},
+    # fold-line removal only runs in printed-degraded; switched on elsewhere (no text mask needed)
+    "fold_geometric_on": {"fold_line_removal": {"enabled": True, "method": "geometric"}},
+    "contrast_stretch": {"clahe": {"enabled": True, "method": "background_stretch"}},
+    "gray_colour_contrast": {"grayscale": {"method": "colour_contrast"}},
+    "stage4_all": {"stain_suppression": {"enabled": True, "method": "lab"},
+                   "bleed_through": {"enabled": True, "method": "classify"},
+                   "fold_line_removal": {"method": "geometric"},
+                   "grayscale": {"method": "colour_contrast"}},
+}
+
+
+@lru_cache(maxsize=None)
+def _degradation_probe(frozen):
+    return fixtures.degradation_probe(**dict(frozen))
+
+
+def degradation_overrides(variant, combo=False, geometry=False):
+    overrides = {} if geometry else dict(NO_GEOMETRY)
+    if combo:
+        overrides.update({key: dict(value) for key, value in EARLIER_ALTERNATIVES.items()
+                          if geometry or key != "deskew"})
+    for stage, values in DEGRADATION_VARIANTS[variant].items():
+        overrides[stage] = {**overrides.get(stage, {}), **values}
+    return overrides
+
+
+def _share(ink, mask):
+    return float(ink[mask].mean()) if mask.any() else 0.0
+
+
+@lru_cache(maxsize=None)
+def degradation_eval(variant, profile=PROFILE, combo=False, **probe):
+    """Ink kept, degradations left as foreground and character connections of one variant."""
+    image, truth = _degradation_probe(_freeze(probe))
+    output, total, stages = run_timed(image, degradation_overrides(variant, combo), profile=profile)
+    ink = output_ink(output, image.shape)
+    text = truth["text"]
+    kashida = np.zeros_like(text)
+    for x0, y0, x1, y1 in truth["kashida"]:
+        kashida[y0:y1, x0 + 20:x1 - 20] = True
+    kashida &= text
+    return {
+        **pixel_scores(ink, truth["ink"]),
+        "ink_kept": ink_kept(ink, truth["ink"]),
+        "faint_recall": _share(ink, truth["faint"]),
+        "heading_recall": {name: _share(ink, mask) for name, mask in truth["headings"].items()},
+        "kashida_recall": _share(ink, kashida),
+        "dot_recall": float(np.mean([_present(ink, cx, cy, r) for cx, cy, r in truth["dots"]])),
+        "split_rate": split_rate(ink, text),
+        "stain_fg": _share(ink, truth["stains"]),
+        "bleed_fg": _share(ink, truth["bleed"]),
+        "fold_fg": _share(ink, truth["folds"]),
+        "paper_fg": _share(ink, truth["plain_paper"]),
+        "seconds_total": total,
+        "stage_seconds": stages,
+    }
+
+
+def removal_rate(variant, reference="default", key="stain_fg", **kwargs):
+    """1 - (foreground left by the variant) / (foreground left by the reference)."""
+    before = degradation_eval(reference, **kwargs)[key]
+    after = degradation_eval(variant, **kwargs)[key]
+    return 0.0 if before <= 0 else 1.0 - after / before
+
+
+# Thresholds after the contrast step on a normal printed page (profile
+# printed: CLAHE then Otsu). Stage 3 found that hybrid thresholding there turns
+# paper texture and stains into foreground.
+CONTRAST_THRESHOLD_VARIANTS = {
+    "clahe_otsu": {},                                                    # default printed
+    "clahe_hybrid": {"local_threshold": {"method": "hybrid"}},
+    "no_clahe_hybrid": {"clahe": {"enabled": False}, "local_threshold": {"method": "hybrid"}},
+    "stretch_otsu": {"clahe": {"method": "background_stretch"}},
+    "stretch_hybrid": {"clahe": {"method": "background_stretch"}, "local_threshold": {"method": "hybrid"}},
+    "lab_clahe_otsu": {"stain_suppression": {"enabled": True, "method": "lab"}},
+    "lab_clahe_hybrid": {"stain_suppression": {"enabled": True, "method": "lab"},
+                         "local_threshold": {"method": "hybrid"}},
+}
+
+
+@lru_cache(maxsize=None)
+def contrast_threshold_eval(variant, profile="printed", **probe):
+    """threshold_eval() numbers for a contrast / threshold combination on the threshold probe."""
+    image, truth = _threshold_probe(_freeze(probe))
+    overrides = {**NO_GEOMETRY, **CONTRAST_THRESHOLD_VARIANTS[variant]}
+    return _threshold_scores(image, truth, overrides, profile)
+
+
+# stage function in preprocess.py measured by each stage-4 variant
+STAGE4_FUNCTIONS = {
+    "stain_legacy": "suppress_stains",
+    "stain_masked": "suppress_stains_alternative",
+    "stain_lab": "suppress_stains_alternative",
+    "bleed_legacy": "suppress_bleed_through",
+    "bleed_classify": "suppress_bleed_through_classified",
+    "fold_legacy": "remove_fold_lines_with_text_protection",
+    "fold_geometric": "remove_fold_lines_geometric",
+    "contrast_clahe": "apply_clahe",
+    "contrast_stretch": "background_stretch",
+    "gray_luminance": "convert_to_grayscale",
+    "gray_colour_contrast": "colour_contrast_gray",
+}
+
+
+@lru_cache(maxsize=None)
+def stage_cost(variant, profile=PROFILE, **probe):
+    """Seconds and peak traced memory (MB) of the one stage function a variant runs, on the degradation probe."""
+    import src.image_enhancement.preprocess as preprocess_module
+    name = STAGE4_FUNCTIONS[variant]
+    overrides = dict(NO_GEOMETRY)
+    if variant in DEGRADATION_VARIANTS:
+        overrides.update(DEGRADATION_VARIANTS[variant])
+    elif variant == "contrast_clahe":
+        overrides["clahe"] = {"enabled": True}
+    image, _ = _degradation_probe(_freeze(probe))
+    original = getattr(preprocess_module, name)
+    measured = {"seconds": 0.0, "peak_mb": 0.0, "calls": 0}
+
+    def timed(*args, **kwargs):          # first run: time only (tracing slows NumPy down)
+        start = time.perf_counter()
+        try:
+            return original(*args, **kwargs)
+        finally:
+            measured["seconds"] += time.perf_counter() - start
+            measured["calls"] += 1
+
+    def traced(*args, **kwargs):         # second run: peak traced memory only
+        tracemalloc.start()
+        try:
+            return original(*args, **kwargs)
+        finally:
+            measured["peak_mb"] = max(measured["peak_mb"], tracemalloc.get_traced_memory()[1] / 2 ** 20)
+            tracemalloc.stop()
+
+    try:
+        for wrapper in (timed, traced):
+            setattr(preprocess_module, name, wrapper)
+            with contextlib.redirect_stdout(io.StringIO()):
+                preprocess_image(image, profile=profile, stage_overrides=overrides)
+    finally:
+        setattr(preprocess_module, name, original)
+    return measured

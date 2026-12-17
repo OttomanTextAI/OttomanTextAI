@@ -21,8 +21,20 @@ enhancement:
 
   stain_suppression:
     kernel_size: 31
+    # Off in every profile. Alternatives for evaluation only
+    # (stain_removal.py); the remaining options have code defaults.
+    #   legacy  closing with kernel_size, then division (unchanged)
+    #   masked  grey only: background interpolated around sharp marks,
+    #           soft-edged stains are divided away
+    #   lab     masked plus colour: stain-coloured marks are background,
+    #           coloured headings are darkened by their chroma difference
+    method: legacy
 
   clahe:
+    # clahe (unchanged) | background_stretch: division by the masked paper
+    # background, paper noise to white, faint ink stretched
+    # (contrast_stretch.py). Evaluation only.
+    method: clahe
     clip_limit: 2.0
     tile_grid_size:
       - 8
@@ -62,6 +74,11 @@ enhancement:
     foreground_gain: 1.3
     edge_threshold: 12
     connectivity_kernel_size: 5
+    # Off in every profile. legacy (the options above, unchanged) |
+    # classify: light marks with soft edges are removed only when they are
+    # clearly lighter and softer than the front ink, otherwise nothing is
+    # removed (bleed_through_classify.py). Evaluation only.
+    method: legacy
   
   line_removal:
     enabled: false
@@ -113,6 +130,25 @@ pipeline:
     horizontal_ratio: 0.18
     vertical_ratio: 0.12
     protection_dilation: 0
+    # legacy: every long run is removed (default; also cuts baselines and
+    # kashida strokes). geometric: a candidate is a fold only if it spans
+    # min_fold_ratio of the text block, reaches margin_ratio line heights
+    # into the margin, lies outside the text lines or (vertical) runs
+    # straight through text lines; strokes crossing a fold are kept
+    # (fold_lines.py). Evaluation only.
+    method: legacy
+    min_fold_ratio: 0.6
+    margin_ratio: 1.0
+    max_straight_deviation: 1.5
+    junction_reach: 3
+    touch_run_factor: 2.0
+  # luminance: cv2 BGR2GRAY (default). colour_contrast: sharp marks of a
+  # colour other than the paper (rubrics, faded headings) are darkened by
+  # their chroma difference, stains are not. Evaluation only.
+  grayscale:
+    method: luminance
+    colour_gain: 8.0
+    chroma_contrast: 8.0
   text_restoration:
     darkness_percentile: 40.0
   speckle_removal_v4:

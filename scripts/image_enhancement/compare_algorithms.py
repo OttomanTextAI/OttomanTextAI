@@ -10,6 +10,13 @@ synthetic inputs.
   thresholding:             profile Otsu / adaptive (default)  vs  local methods
                             (gaussian, hybrid, sauvola, wolf, hysteresis) with
                             a window from line height and stroke width
+  stains:                   legacy closing (off in all profiles)  vs  masked /
+                            lab (paper background interpolated around sharp
+                            marks; colour classifies stains and headings)
+  bleed-through:            legacy (off in all profiles)  vs  classify
+  fold lines:               legacy  vs  geometric  vs  stage off
+  contrast / grey:          CLAHE  vs  background_stretch; luminance  vs
+                            colour_contrast
 
 Writes to data/processed/image_enhancement/comparison/ (ignored by git):
 
@@ -245,6 +252,78 @@ def threshold_table():
     return rows
 
 
+DEGRADATION_SETUPS = (
+    # profile, combo, colour, page options
+    ("printed", False, True, {}),
+    ("printed", False, False, {}),
+    ("printed-degraded", False, True, {}),
+    ("printed-degraded", True, True, {}),
+    ("delicate", False, True, {}),
+    ("delicate", True, True, {}),
+    ("manuscript", False, True, {}),
+    ("manuscript", False, False, {}),
+    ("printed", False, True, {"bleed_shift": (22, -13)}),
+)
+
+CONTRAST_CASES = {
+    "base": {},
+    "low_contrast": {"ink": 120.0, "background": 215.0},
+    "stains_texture": {"texture": 8.0, "noise_sigma": 6.0},
+    "strong_light": {"illumination": 140.0},
+    "scale_2x": {"scale": 2.0},
+}
+
+
+def degradation_table():
+    rows = []
+    for profile, combo, colour, page in DEGRADATION_SETUPS:
+        for variant in comparison.DEGRADATION_VARIANTS:
+            if variant == "fold_geometric_on" and profile == "printed-degraded":
+                continue
+            kwargs = dict(profile=profile, combo=combo, colour=colour, **page)
+            result = comparison.degradation_eval(variant, **kwargs)
+            removed = {key: _r(comparison.removal_rate(variant, key=f"{key}_fg", **kwargs), 2)
+                       for key in ("stain", "bleed", "fold")}
+            rows.append({
+                "profile": profile, "combo": combo, "input": "colour" if colour else "grey",
+                "page": "base" if not page else "bleed between lines", "variant": variant,
+                **{key: _r(result[key]) for key in ("precision", "recall", "f1", "ink_kept", "faint_recall",
+                                                     "kashida_recall", "dot_recall", "split_rate", "stain_fg",
+                                                     "bleed_fg", "fold_fg")},
+                "paper_fg": _r(result["paper_fg"], 4),
+                "red": _r(result["heading_recall"]["red"], 2), "orange": _r(result["heading_recall"]["orange"], 2),
+                "stain_removed": removed["stain"], "bleed_removed": removed["bleed"], "fold_removed": removed["fold"],
+                "seconds_total": _r(result["seconds_total"], 2),
+            })
+    return rows
+
+
+def contrast_table():
+    rows = []
+    for case, probe in CONTRAST_CASES.items():
+        for variant in comparison.CONTRAST_THRESHOLD_VARIANTS:
+            result = comparison.contrast_threshold_eval(variant, **probe)
+            rows.append({"case": case, "variant": variant,
+                         **{key: _r(result[key]) for key in ("precision", "recall", "f1", "faint_line_recall",
+                                                              "dot_recall")},
+                         "false_fg_paper": _r(result["false_fg_paper"], 4),
+                         "false_fg_stains": _r(result["false_fg_stains"], 3)})
+    return rows
+
+
+def stage_cost_table():
+    rows = []
+    for variant, function in comparison.STAGE4_FUNCTIONS.items():
+        profile = "printed-degraded" if variant.startswith("fold") else "printed"
+        for scale in (1.0, 2.0):
+            cost = comparison.stage_cost(variant, profile=profile, scale=scale)
+            image, _ = fixtures.degradation_probe(scale=scale)
+            rows.append({"variant": variant, "function": function, "scale": scale,
+                         "pixels": int(image.shape[0] * image.shape[1]),
+                         "seconds": _r(cost["seconds"], 3), "peak_mb": _r(cost["peak_mb"], 1)})
+    return rows
+
+
 def markdown(result):
     out = ["# Image enhancement: current vs alternative algorithms", ""]
     out.append(f"OpenCV {result['versions']['opencv']}, NumPy {result['versions']['numpy']}, "
@@ -308,6 +387,48 @@ def markdown(result):
                            f"{row['false_fg_paper']} | {row['false_fg_stains']} | {row['split_rate']} | "
                            f"{row['total_seconds']} | {row.get('stage_seconds', '')} | {row.get('stage_peak_mb', '')} |")
             out.append("")
+    if result.get("degradation"):
+        out += ["", "## Stains, bleed-through, fold lines, colour (degradation probe)", "",
+                "Probe: large irregular stains with a tide line, mirrored blurred bleed-through, a horizontal "
+                "and a vertical fold, faint words, a red and a faded orange heading, two kashida words. "
+                "fg = share of the degradation's paper pixels that became ink; removed = 1 - fg / fg of the "
+                "default pipeline. combo = with the stage 2/3 alternatives (contextual speckle, "
+                "morph_close background, hybrid threshold). grey = the same page as grey input.", ""]
+        setups = []
+        for row in result["degradation"]:
+            key = (row["profile"], row["combo"], row["input"], row["page"])
+            if key not in setups:
+                setups.append(key)
+        for profile, combo, colour, page in setups:
+            out += [f"### {profile}{' + combo' if combo else ''}, {colour} input{', ' + page if page != 'base' else ''}",
+                    "", "| variant | P | R | F1 | ink kept | faint | red | orange | kashida | dots | split "
+                    "| stain fg (removed) | bleed fg (removed) | fold fg (removed) | paper fg | s |",
+                    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            for row in result["degradation"]:
+                if (row["profile"], row["combo"], row["input"], row["page"]) != (profile, combo, colour, page):
+                    continue
+                out.append(f"| {row['variant']} | {row['precision']} | {row['recall']} | {row['f1']} | "
+                           f"{row['ink_kept']} | {row['faint_recall']} | {row['red']} | {row['orange']} | "
+                           f"{row['kashida_recall']} | {row['dot_recall']} | {row['split_rate']} | "
+                           f"{row['stain_fg']} ({row['stain_removed']}) | {row['bleed_fg']} ({row['bleed_removed']}) | "
+                           f"{row['fold_fg']} ({row['fold_removed']}) | {row['paper_fg']} | {row['seconds_total']} |")
+            out.append("")
+    if result.get("contrast"):
+        out += ["", "## Contrast and threshold on normal printed pages (threshold probe)", "",
+                "| case | variant | P | R | F1 | faint lines | dots | false fg paper | false fg stains |",
+                "|---|---|---|---|---|---|---|---|---|"]
+        for row in result["contrast"]:
+            out.append(f"| {row['case']} | {row['variant']} | {row['precision']} | {row['recall']} | {row['f1']} | "
+                       f"{row['faint_line_recall']} | {row['dot_recall']} | {row['false_fg_paper']} | "
+                       f"{row['false_fg_stains']} |")
+    if result.get("stage_cost"):
+        out += ["", "## Stage cost (the one stage function, degradation probe)", "",
+                "Time without tracing, peak traced memory (NumPy and OpenCV outputs) in a second run. The first "
+                "Lab conversion of a process also builds OpenCV tables (about 0.2 s, once).", "",
+                "| variant | function | scale | pixels | seconds | peak MB |", "|---|---|---|---|---|---|"]
+        for row in result["stage_cost"]:
+            out.append(f"| {row['variant']} | {row['function']} | {row['scale']}x | {row['pixels']} | "
+                       f"{row['seconds']} | {row['peak_mb']} |")
     out += ["", "## Images", ""] + [f"- {name}" for name in result["images"]]
     return "\n".join(out) + "\n"
 
@@ -316,13 +437,14 @@ def markdown(result):
 
 def _panel(image, current, alternative, labels):
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    first = image if image.ndim == 3 else cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     a = output_ink(current, gray.shape)
     b = output_ink(alternative, gray.shape)
     diff = np.full(gray.shape + (3,), 255, np.uint8)
     diff[a & b] = (0, 0, 0)
     diff[a & ~b] = (0, 0, 255)      # only current: red
     diff[~a & b] = (255, 128, 0)    # only alternative: blue
-    tiles = [cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR),
+    tiles = [first,
              cv2.cvtColor(np.where(a, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR),
              cv2.cvtColor(np.where(b, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR),
              diff]
@@ -396,6 +518,48 @@ def threshold_images(out_dir: Path):
     return names
 
 
+def degradation_images(out_dir: Path):
+    names = []
+    page, _ = fixtures.degradation_probe()
+    grey_page, _ = fixtures.degradation_probe(colour=False)
+    textured, _ = fixtures.threshold_probe(texture=8.0, noise_sigma=6.0)
+
+    def overrides(variant, combo=False):
+        return comparison.degradation_overrides(variant, combo=combo)
+
+    sets = [
+        ("stain_lab_printed", page, "printed", overrides("default"), overrides("stain_lab"),
+         ("input", "printed (default)", "stain lab", "difference")),
+        ("stain_legacy_vs_lab_manuscript", page, "manuscript", overrides("stain_legacy"), overrides("stain_lab"),
+         ("input", "stain legacy closing", "stain lab", "difference")),
+        ("stain_masked_grey_input", grey_page, "printed", overrides("default"), overrides("stain_masked"),
+         ("grey input", "printed (default)", "stain masked", "difference")),
+        ("bleed_classify_printed", page, "printed", overrides("default"), overrides("bleed_classify"),
+         ("input", "printed (default)", "bleed classify", "difference")),
+        ("bleed_legacy_vs_classify_delicate", page, "delicate", overrides("bleed_legacy"),
+         overrides("bleed_classify"), ("input", "bleed legacy", "bleed classify", "difference")),
+        ("fold_geometric_printed_degraded", page, "printed-degraded", overrides("default"),
+         overrides("fold_geometric"), ("input", "fold legacy (default)", "fold geometric", "difference")),
+        ("heading_colour_contrast_printed", page, "printed", overrides("default"), overrides("gray_colour_contrast"),
+         ("input", "luminance (default)", "colour_contrast grey", "difference")),
+        ("stage4_combined_printed_degraded", page, "printed-degraded", overrides("default", combo=True),
+         overrides("stage4_all", combo=True), ("input", "stage 2+3 alternatives", "+ stage 4", "difference")),
+        ("printed_hybrid_clahe_vs_stretch", textured, "printed",
+         {**NO_GEOMETRY, **comparison.CONTRAST_THRESHOLD_VARIANTS["clahe_hybrid"]},
+         {**NO_GEOMETRY, **comparison.CONTRAST_THRESHOLD_VARIANTS["stretch_hybrid"]},
+         ("input", "CLAHE + hybrid", "stretch + hybrid", "difference")),
+    ]
+    for name, image, profile, base, alternative, labels in sets:
+        current = preprocess_image(image, profile=profile, stage_overrides=base)
+        new = preprocess_image(image, profile=profile, stage_overrides=alternative)
+        write_png(out_dir / f"{name}.png", _panel(image, current, new, labels))
+        names.append(f"{name}.png")
+    write_png(out_dir / "degradation_probe.png", np.hstack([page, np.full((page.shape[0], 6, 3), 255, np.uint8),
+                                                            grey_page]))
+    names.append("degradation_probe.png")
+    return names
+
+
 def images(out_dir: Path):
     names = []
     contextual = {**NO_GEOMETRY, "speckle_removal_v4": {"method": "contextual"}}
@@ -430,13 +594,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--out", type=Path, default=ROOT / "data/processed/image_enhancement/comparison")
     parser.add_argument("--no-images", action="store_true")
-    parser.add_argument("--only", choices=("all", "stage2", "stage3"), default="all",
-                        help="stage2: speckle and background; stage3: deskew and thresholding")
+    parser.add_argument("--only", choices=("all", "stage2", "stage3", "stage4"), default="all",
+                        help="stage2: speckle and background; stage3: deskew and thresholding; "
+                             "stage4: stains, bleed-through, fold lines, contrast and colour")
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
 
     stage2 = args.only in ("all", "stage2")
     stage3 = args.only in ("all", "stage3")
+    stage4 = args.only in ("all", "stage4")
     result = {
         "versions": {"opencv": cv2.__version__, "numpy": np.__version__, "python": platform.python_version()},
         "speckle": speckle_table() if stage2 else [],
@@ -444,6 +610,9 @@ def main(argv=None):
         "probes": probe_table() if stage2 else [],
         "deskew": deskew_table() if stage3 else [],
         "threshold": threshold_table() if stage3 else [],
+        "degradation": degradation_table() if stage4 else [],
+        "contrast": contrast_table() if stage4 else [],
+        "stage_cost": stage_cost_table() if stage4 else [],
         "images": [],
     }
     result["deskew_summary"] = deskew_summary(result["deskew"]) if stage3 else []
@@ -452,6 +621,8 @@ def main(argv=None):
             result["images"] += images(args.out)
         if stage3:
             result["images"] += deskew_images(args.out) + threshold_images(args.out)
+        if stage4:
+            result["images"] += degradation_images(args.out)
     (args.out / "comparison.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     (args.out / "comparison.md").write_text(markdown(result), encoding="utf-8")
     print(f"written: {args.out / 'comparison.md'}")

@@ -39,7 +39,23 @@ DEFAULT_PIPELINE_PARAMETERS: dict[str, dict[str, Any]] = {
         "horizontal_ratio": 0.18,
         "vertical_ratio": 0.12,
         "protection_dilation": 0,
+        # "legacy": every long run is removed (default). "geometric": a
+        # candidate is a fold only if it spans the text block, reaches into
+        # the margin, lies outside the text lines or (vertical) runs straight
+        # through text lines; strokes crossing it are kept (fold_lines.py).
+        # Evaluation only.
+        "method": "legacy",
+        "min_fold_ratio": 0.6,
+        "margin_ratio": 1.0,
+        "max_straight_deviation": 1.5,
+        "junction_reach": 3,
+        "touch_run_factor": 2.0,
     },
+    # "luminance": cv2 BGR2GRAY (default). "colour_contrast": luminance, with
+    # sharp marks of another colour than the paper (rubrics, faded headings)
+    # darkened by their chroma difference; stains are not (stain_removal.py).
+    # Evaluation only.
+    "grayscale": {"method": "luminance", "colour_gain": 8.0, "chroma_contrast": 8.0},
     "text_restoration": {"darkness_percentile": 40.0},
     "speckle_removal_v4": {
         "max_speckle_area": 20,
@@ -219,6 +235,11 @@ STAGES: dict[str, dict[str, Validator]] = {
         "padding": _non_negative_int,
     },
     "upscale": {"factor": _positive_number, "max_width": _positive_int},
+    "grayscale": {
+        "method": _choice("luminance", "colour_contrast"),
+        "colour_gain": _positive_number,
+        "chroma_contrast": _positive_number,
+    },
     "text_protection": {
         "mask_padding": _non_negative_int,
         "long_artifact_horizontal_ratio": _ratio,
@@ -244,9 +265,44 @@ STAGES: dict[str, dict[str, Validator]] = {
         "foreground_gain": _positive_number,
         "edge_threshold": _non_negative_number,
         "connectivity_kernel_size": _positive_int,
+        # alternative (bleed_through_classify.py); "legacy" is the method above
+        "method": _choice("legacy", "classify"),
+        "weak_contrast": _unit_interval,
+        "anchor_width": _non_negative_int,
+        "sharp_ratio": _ratio,
+        "min_front_marks": _positive_int,
+        "max_removed_share": _unit_interval,
+        "colour_keep": _positive_number,
+        "tile_ratio": _unit_interval,
     },
-    "stain_suppression": {"kernel_size": _positive_int},
-    "clahe": {"clip_limit": _positive_number, "tile_grid_size": _int_pair},
+    "stain_suppression": {
+        "kernel_size": _positive_int,
+        # alternatives (stain_removal.py); "legacy" is the closing above
+        "method": _choice("legacy", "masked", "lab"),
+        "ink_contrast": _ratio,
+        "coarse_kernel_ratio": _ratio,
+        "background_sigma_ratio": _ratio,
+        "working_max_side": _positive_int,
+        "soft_edge_ratio": _ratio,
+        "tile_ratio": _unit_interval,
+        "max_soft_contrast": _ratio,
+        "stain_edge_ratio": _ratio,
+        "stain_hue_min": _number,
+        "stain_hue_max": _number,
+        "stain_chroma_ratio": _non_negative_number,
+        "max_stain_darkening": _positive_number,
+        "chroma_contrast": _positive_number,
+        "colour_gain": _non_negative_number,
+    },
+    "clahe": {
+        "clip_limit": _positive_number,
+        "tile_grid_size": _int_pair,
+        # alternative (contrast_stretch.py); "clahe" is the method above
+        "method": _choice("clahe", "background_stretch"),
+        "deadband": _non_negative_number,
+        "gamma": _positive_number,
+        "ink_percentile": _percentile,
+    },
     "line_removal": {
         "min_line_length_ratio": _ratio,
         "max_line_gap": _non_negative_int,
@@ -259,6 +315,12 @@ STAGES: dict[str, dict[str, Validator]] = {
         "horizontal_ratio": _ratio,
         "vertical_ratio": _ratio,
         "protection_dilation": _non_negative_int,
+        "method": _choice("legacy", "geometric"),
+        "min_fold_ratio": _ratio,
+        "margin_ratio": _non_negative_number,
+        "max_straight_deviation": _positive_number,
+        "junction_reach": _positive_int,
+        "touch_run_factor": _non_negative_number,
     },
     "text_restoration": {"darkness_percentile": _percentile},
     "speckle_removal_v4": {

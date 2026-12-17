@@ -194,6 +194,23 @@ def test_printed_degraded_stages_can_be_tested_alone(page):
     ({"local_threshold": {"hysteresis_weak_k": 1.5}}, ValueError),
     ({"local_threshold": {"hysteresis_contrast": -5}}, ValueError),
     ({"local_threshold": {"constant": "10"}}, TypeError),
+    ({"stain_suppression": {"method": "inpaint"}}, ValueError),
+    ({"stain_suppression": {"ink_contrast": 0}}, ValueError),
+    ({"stain_suppression": {"working_max_side": 0}}, ValueError),
+    ({"stain_suppression": {"colour_gain": -1}}, ValueError),
+    ({"stain_suppression": {"tile_ratio": 2}}, ValueError),
+    ({"bleed_through": {"method": "mirror"}}, ValueError),
+    ({"bleed_through": {"sharp_ratio": 0}}, ValueError),
+    ({"bleed_through": {"max_removed_share": 1.5}}, ValueError),
+    ({"bleed_through": {"anchor_width": 1.5}}, TypeError),
+    ({"fold_line_removal": {"method": "hough"}}, ValueError),
+    ({"fold_line_removal": {"min_fold_ratio": 0}}, ValueError),
+    ({"fold_line_removal": {"junction_reach": 0}}, ValueError),
+    ({"clahe": {"method": "equalize"}}, ValueError),
+    ({"clahe": {"gamma": 0}}, ValueError),
+    ({"clahe": {"ink_percentile": 101}}, ValueError),
+    ({"grayscale": {"method": "lightness"}}, ValueError),
+    ({"grayscale": {"colour_gain": "8"}}, TypeError),
 ])
 def test_invalid_overrides_are_rejected_before_processing(overrides, error):
     with pytest.raises(error):
@@ -237,11 +254,22 @@ def test_yaml_documents_the_production_defaults_of_the_alternatives():
     assert CONFIG["pipeline"]["speckle_removal_v4"]["method"] == "area"
     assert CONFIG["pipeline"]["deskew"]["method"] == "legacy"
     assert CONFIG["pipeline"]["local_threshold"]["method"] == "none"
+    assert CONFIG["pipeline"]["fold_line_removal"]["method"] == "legacy"
+    assert CONFIG["pipeline"]["grayscale"]["method"] == "luminance"
+    assert CONFIG["enhancement"]["stain_suppression"]["method"] == "legacy"
+    assert CONFIG["enhancement"]["bleed_through"]["method"] == "legacy"
+    assert CONFIG["enhancement"]["clahe"]["method"] == "clahe"
+    for name, profile in CONFIG["profiles"].items():
+        assert profile["stain_suppression_enabled"] is False, name
+        assert profile["bleed_through_enabled"] is False, name
 
 
 @pytest.mark.parametrize("mode", ["printed", "printed-degraded", "delicate", "manuscript"])
 def test_alternatives_set_to_their_defaults_keep_the_output(page, default_outputs, mode):
-    overrides = {"deskew": {"method": "legacy"}, "local_threshold": {"method": "none"}}
+    overrides = {"deskew": {"method": "legacy"}, "local_threshold": {"method": "none"},
+                 "stain_suppression": {"method": "legacy"}, "bleed_through": {"method": "legacy"},
+                 "fold_line_removal": {"method": "legacy"}, "clahe": {"method": "clahe"},
+                 "grayscale": {"method": "luminance"}}
     assert np.array_equal(preprocess_image(page, profile=mode, stage_overrides=overrides),
                           default_outputs[mode])
 
@@ -297,3 +325,24 @@ def test_dead_keys_do_not_affect_any_profile(tmp_path, page, default_outputs, va
         for mode in AUTO_PROFILES + ("auto",):
             reference = expected[mode] if expected is not None else preprocess_image(image, profile=mode)
             assert np.array_equal(preprocess_image(image, profile=mode, config_path=path), reference), mode
+
+
+@pytest.mark.parametrize("path", [("enhancement", "stain_suppression", "method"),
+                                  ("enhancement", "bleed_through", "method"),
+                                  ("enhancement", "clahe", "method")])
+def test_removing_stage4_method_keys_keeps_the_default_output(tmp_path, page, default_outputs, path):
+    data = copy.deepcopy(CONFIG)
+    del data[path[0]][path[1]][path[2]]
+    config_path = _write(tmp_path, data)
+    for mode in AUTO_PROFILES:
+        assert np.array_equal(preprocess_image(page, config_path=config_path, profile=mode),
+                              default_outputs[mode]), mode
+
+
+@pytest.mark.parametrize("stage", ["stain_suppression", "bleed_through"])
+def test_legacy_stain_and_bleed_methods_are_unchanged_when_switched_on(page, stage):
+    """The method key selects the legacy function; its result equals the run without the key."""
+    with_key = preprocess_image(page, profile="printed-degraded",
+                                stage_overrides={stage: {"enabled": True, "method": "legacy"}})
+    without = preprocess_image(page, profile="printed-degraded", stage_overrides={stage: {"enabled": True}})
+    assert np.array_equal(with_key, without)
