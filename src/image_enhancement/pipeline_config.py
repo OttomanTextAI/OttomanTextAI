@@ -27,7 +27,16 @@ from numbers import Real
 from typing import Any, Callable
 
 DEFAULT_PIPELINE_PARAMETERS: dict[str, dict[str, Any]] = {
-    "auto_selection": {"preview_max_long_edge": 1100},
+    "auto_selection": {
+        "preview_max_long_edge": 1100,
+        # alternative (auto_quality.py); "legacy" scores by similarity to an Otsu threshold
+        "method": "legacy",
+        "min_quality": 0.6,
+        "tie_margin": 0.005,
+        "fallback": "legacy",
+        "prescreen_max_long_edge": 0,
+        "prescreen_margin": 0.12,
+    },
     "upscale": {"max_width": 1000},
     "text_protection": {
         "mask_padding": 1,
@@ -200,6 +209,16 @@ Validator = Callable[[str, Any], None]
 
 # stage -> {parameter: validator}. "enabled" is accepted for every stage.
 STAGES: dict[str, dict[str, Validator]] = {
+    # profile selection of profile="auto" ("enabled" has no effect here)
+    "auto_selection": {
+        "preview_max_long_edge": _positive_int,
+        "method": _choice("legacy", "quality"),
+        "min_quality": _unit_interval,
+        "tie_margin": _unit_interval,
+        "fallback": _choice("legacy", "printed", "printed-degraded", "delicate", "manuscript"),
+        "prescreen_max_long_edge": _non_negative_int,
+        "prescreen_margin": _unit_interval,
+    },
     "orientation": {},
     "perspective": {},
     "deskew": {
@@ -361,9 +380,8 @@ STAGES: dict[str, dict[str, Validator]] = {
 
 # Parameters of the YAML "pipeline" section (a subset of the stages above).
 PIPELINE_SECTION: dict[str, dict[str, Validator]] = {
-    "auto_selection": {"preview_max_long_edge": _positive_int},
-    **{stage: {name: STAGES[stage][name] for name in DEFAULT_PIPELINE_PARAMETERS[stage]}
-       for stage in DEFAULT_PIPELINE_PARAMETERS if stage != "auto_selection"},
+    stage: {name: STAGES[stage][name] for name in DEFAULT_PIPELINE_PARAMETERS[stage]}
+    for stage in DEFAULT_PIPELINE_PARAMETERS
 }
 
 

@@ -2,7 +2,9 @@
 
 from pathlib import Path
 from typing import Any
+import copy
 import gc
+import hashlib
 import time
 
 import numpy as np
@@ -24,6 +26,11 @@ from src.image_enhancement.bleed_through_classify import (
     suppress_bleed_through_classified,
 )
 from src.image_enhancement.contrast_stretch import background_stretch
+from src.image_enhancement.auto_quality import (
+    analyse_input,
+    choose_profile,
+    quality_score,
+)
 from src.image_enhancement.fold_lines import remove_fold_lines_geometric
 from src.image_enhancement.perspective import correct_perspective
 
@@ -123,6 +130,8 @@ DEFAULT_CONFIG_PATH = (
     / "configs"
     / "image_enhancement.yaml"
 )
+
+_CONFIG_CACHE: dict[tuple[str, bytes], dict[str, Any]] = {}
 
 AUTO_PROFILES = (
     "printed",
@@ -737,49 +746,73 @@ def _score_enhancement_candidate(
     return float(final_score)
 
 
-def _select_auto_profile(
+def _apply_geometry(
     image: np.ndarray,
-    config_path: str | Path | None = None,
-    stage_overrides: dict | None = None,
+    config: dict[str, Any],
+    pipeline_parameters: dict[str, dict[str, Any]],
+    stages: StageSettings,
+) -> np.ndarray:
+    """
+    Orientation, perspective and deskew: the geometry stages, which do not
+    depend on the profile (auto mode runs them once for all candidates).
+    Returns a new array.
+    """
+    orientation_config = config.get("orientation", {"enabled": False})
+
+    if stages.enabled("orientation", orientation_config.get("enabled", False)):
+        (
+            orientation_corrected_image,
+            rotation_angle,
+            orientation_confidence,
+        ) = correct_document_orientation(image)
+    else:
+        orientation_corrected_image = image.copy()
+        rotation_angle = 0
+        orientation_confidence = 0.0
+
+    if stages.enabled("perspective", True):
+        perspective_corrected_image = correct_perspective(
+            orientation_corrected_image
+        )
+    else:
+        perspective_corrected_image = orientation_corrected_image.copy()
+
+    deskew_config = stages.params("deskew", pipeline_parameters["deskew"])
+
+    if stages.enabled("deskew", True) and deskew_config["method"] == "robust":
+        t = time.perf_counter()
+        deskewed_image, deskew_info = deskew_image_robust(
+            perspective_corrected_image,
+            **{key: deskew_config[key] for key in DEFAULT_ROBUST_DESKEW},
+        )
+        if deskewed_image is perspective_corrected_image:
+            deskewed_image = perspective_corrected_image.copy()
+        perf_log("deskew", time.perf_counter() - t, method="robust",
+                 estimator=deskew_info["estimator"], rotated=deskew_info["rotated"])
+        debug_log("[DEBUG] deskew:", deskew_info, flush=True)
+    elif stages.enabled("deskew", True):
+        try:
+            deskewed_image = deskew_image(
+                perspective_corrected_image
+            )
+        except ValueError:
+            deskewed_image = (
+                perspective_corrected_image.copy()
+            )
+    else:
+        deskewed_image = perspective_corrected_image.copy()
+
+    return deskewed_image
+
+
+_GEOMETRY_STAGES = ("orientation", "perspective", "deskew")
+
+
+def _legacy_auto_choice(
+    scores: dict[str, float],
+    details: dict[str, dict[str, float]],
 ) -> str:
-    pipeline_parameters = load_pipeline_parameters(
-        _load_preprocessing_config(config_path)
-    )
-
-    preview = _create_auto_preview(
-        image,
-        max_long_edge=pipeline_parameters["auto_selection"][
-            "preview_max_long_edge"
-        ],
-    )
-
-    scores = {}
-    details = {}
-
-    for candidate_profile in AUTO_PROFILES:
-        candidate = preprocess_image(
-            preview,
-            config_path=config_path,
-            profile=candidate_profile,
-            stage_overrides=stage_overrides,
-        )
-
-        score, candidate_details = _score_enhancement_candidate(
-            candidate,
-            reference_image=preview,
-            return_details=True,
-        )
-
-        scores[candidate_profile] = score
-        details[candidate_profile] = candidate_details
-
-        debug_log(
-            "[AUTO CANDIDATE]",
-            candidate_profile,
-            round(score, 3),
-            flush=True,
-        )
-
+    """Profile chosen by the legacy score, with its structural tie-break."""
     selected_profile = max(
         scores,
         key=scores.get,
@@ -852,6 +885,140 @@ def _select_auto_profile(
         )
 
     return selected_profile
+
+
+def _auto_selection(
+    image: np.ndarray,
+    config_path: str | Path | None = None,
+    stage_overrides: dict | None = None,
+) -> dict[str, Any]:
+    """
+    Automatic profile selection with its scores (numbers only).
+
+    auto_selection.method "legacy" (default) scores each candidate by its
+    similarity to an Otsu threshold of the input; "quality" uses
+    auto_quality.quality_score (no reference image needed) and falls back
+    to the legacy choice when its confidence is low.
+    """
+    start = time.perf_counter()
+    config = _load_preprocessing_config(config_path)
+    pipeline_parameters = load_pipeline_parameters(config)
+    stages = StageSettings(stage_overrides)
+    options = stages.params("auto_selection", pipeline_parameters["auto_selection"])
+
+    preview = _create_auto_preview(
+        image,
+        max_long_edge=options["preview_max_long_edge"],
+    )
+
+    # The geometry stages do not depend on the profile: run them once on
+    # the preview instead of once per candidate. The candidates are the
+    # same as before.
+    corrected = _apply_geometry(preview, config, pipeline_parameters, stages)
+    candidate_overrides = {
+        **(stage_overrides or {}),
+        **{
+            stage: {**(stage_overrides or {}).get(stage, {}), "enabled": False}
+            for stage in _GEOMETRY_STAGES
+        },
+    }
+
+    outputs: dict[str, np.ndarray] = {}
+
+    def candidate(profile_name: str, source: np.ndarray = corrected, cache: dict = outputs) -> np.ndarray:
+        if profile_name not in cache:
+            cache[profile_name] = preprocess_image(
+                source,
+                config_path=config_path,
+                profile=profile_name,
+                stage_overrides=candidate_overrides,
+            )
+        return cache[profile_name]
+
+    scores: dict[str, float] = {}
+    details: dict[str, dict[str, float]] = {}
+
+    def legacy_score(profile_name: str) -> None:
+        if profile_name in scores:
+            return
+        score, candidate_details = _score_enhancement_candidate(
+            candidate(profile_name),
+            reference_image=preview,
+            return_details=True,
+        )
+        scores[profile_name] = score
+        details[profile_name] = candidate_details
+        debug_log(
+            "[AUTO CANDIDATE]",
+            profile_name,
+            round(score, 3),
+            flush=True,
+        )
+
+    result: dict[str, Any] = {"method": options["method"], "prescreen": None}
+
+    if options["method"] == "legacy":
+        for candidate_profile in AUTO_PROFILES:
+            legacy_score(candidate_profile)
+        result.update(selected=_legacy_auto_choice(scores, details), reason="legacy")
+    else:
+        remaining = list(AUTO_PROFILES)
+        prescreen_edge = options["prescreen_max_long_edge"]
+        if prescreen_edge and max(corrected.shape[:2]) > prescreen_edge:
+            small = _create_auto_preview(corrected, max_long_edge=prescreen_edge)
+            small_evidence = analyse_input(small)
+            small_outputs: dict[str, np.ndarray] = {}
+            screened = {
+                name: quality_score(candidate(name, small, small_outputs), small_evidence)[0]
+                for name in AUTO_PROFILES
+            }
+            best_screened = max(screened.values())
+            remaining = [
+                name for name in AUTO_PROFILES
+                if screened[name] >= best_screened - options["prescreen_margin"]
+            ]
+            result["prescreen"] = {name: round(value, 4) for name, value in screened.items()}
+
+        evidence = analyse_input(corrected)
+        quality = {}
+        criteria = {}
+        for candidate_profile in remaining:
+            quality[candidate_profile], criteria[candidate_profile] = quality_score(
+                candidate(candidate_profile), evidence
+            )
+            legacy_score(candidate_profile)
+
+        selected, reason = choose_profile(quality, scores, options)
+        if reason == "low quality: legacy choice" and len(scores) < len(AUTO_PROFILES):
+            for candidate_profile in AUTO_PROFILES:
+                legacy_score(candidate_profile)
+            selected = _legacy_auto_choice(scores, details)
+        result.update(
+            selected=selected,
+            reason=reason,
+            quality={name: round(value, 4) for name, value in quality.items()},
+            criteria={name: {key: round(float(v), 4) for key, v in values.items()}
+                      for name, values in criteria.items()},
+        )
+
+    result.update(
+        legacy_scores={name: round(value, 4) for name, value in scores.items()},
+        candidates_run=len(outputs),
+        seconds=time.perf_counter() - start,
+    )
+    debug_log("[AUTO SELECTION]", {key: value for key, value in result.items() if key != "criteria"},
+              flush=True)
+    perf_log("auto_selection", result["seconds"], method=options["method"],
+             candidates=len(outputs), selected=result["selected"])
+    return result
+
+
+def _select_auto_profile(
+    image: np.ndarray,
+    config_path: str | Path | None = None,
+    stage_overrides: dict | None = None,
+) -> str:
+    return _auto_selection(image, config_path=config_path, stage_overrides=stage_overrides)["selected"]
 
 
 def preprocess_image(
@@ -1122,50 +1289,7 @@ def _preprocess_image(
 
     is_printed_degraded = normalized_profile == "printed-degraded"
     
-    orientation_config = config.get("orientation", {"enabled": False})
-
-    if stages.enabled("orientation", orientation_config.get("enabled", False)):
-        (
-            orientation_corrected_image,
-            rotation_angle,
-            orientation_confidence,
-        ) = correct_document_orientation(image)
-    else:
-        orientation_corrected_image = image.copy()
-        rotation_angle = 0
-        orientation_confidence = 0.0
-
-    if stages.enabled("perspective", True):
-        perspective_corrected_image = correct_perspective(
-            orientation_corrected_image
-        )
-    else:
-        perspective_corrected_image = orientation_corrected_image.copy()
-
-    deskew_config = stages.params("deskew", pipeline_parameters["deskew"])
-
-    if stages.enabled("deskew", True) and deskew_config["method"] == "robust":
-        t = time.perf_counter()
-        deskewed_image, deskew_info = deskew_image_robust(
-            perspective_corrected_image,
-            **{key: deskew_config[key] for key in DEFAULT_ROBUST_DESKEW},
-        )
-        if deskewed_image is perspective_corrected_image:
-            deskewed_image = perspective_corrected_image.copy()
-        perf_log("deskew", time.perf_counter() - t, method="robust",
-                 estimator=deskew_info["estimator"], rotated=deskew_info["rotated"])
-        debug_log("[DEBUG] deskew:", deskew_info, flush=True)
-    elif stages.enabled("deskew", True):
-        try:
-            deskewed_image = deskew_image(
-                perspective_corrected_image
-            )
-        except ValueError:
-            deskewed_image = (
-                perspective_corrected_image.copy()
-            )
-    else:
-        deskewed_image = perspective_corrected_image.copy()
+    deskewed_image = _apply_geometry(image, config, pipeline_parameters, stages)
 
     text_region_image = deskewed_image
 
@@ -1204,13 +1328,10 @@ def _preprocess_image(
             interpolation=cv2.INTER_CUBIC,
         )
 
-    # orientation_corrected_image, perspective_corrected_image and
-    # deskewed_image were each full-size BGR copies used only to produce
-    # the next one; text_region_image (used for the rest of the pipeline)
-    # already holds what's needed, so these can be freed now instead of
-    # sitting in memory for the rest of the function.
-    del orientation_corrected_image
-    del perspective_corrected_image
+    # deskewed_image (the intermediate orientation and perspective copies
+    # were freed when _apply_geometry returned) was used only to produce
+    # text_region_image, which holds what the rest of the pipeline needs,
+    # so it can be freed now instead of sitting in memory.
     del deskewed_image
     gc.collect()
 
@@ -1433,12 +1554,16 @@ def _preprocess_image(
             perf_log("remove_long_artifacts", time.perf_counter() - t)
 
 
+    # Lab conversions of text_region_image, shared by the colour-based
+    # alternatives of this run (see paper_background.working_lab)
+    colour_cache: dict = {}
     grayscale_config = stages.params("grayscale", pipeline_parameters["grayscale"])
 
     if grayscale_config["method"] == "colour_contrast":
         t = time.perf_counter()
         grayscale_image, grayscale_info = colour_contrast_gray(
             text_region_image,
+            lab_cache=colour_cache,
             colour_gain=grayscale_config["colour_gain"],
             chroma_contrast=grayscale_config["chroma_contrast"],
         )
@@ -1511,6 +1636,7 @@ def _preprocess_image(
         bleed_suppressed_image, bleed_info = suppress_bleed_through_classified(
             normalized_image,
             colour_image=text_region_image,
+            lab_cache=colour_cache,
             **{
                 key: bleed_through_config[key]
                 for key in DEFAULT_BLEED_OPTIONS
@@ -1553,6 +1679,7 @@ def _preprocess_image(
         stain_suppressed_image, stain_info = suppress_stains_alternative(
             bleed_suppressed_image,
             colour_image=text_region_image,
+            lab_cache=colour_cache,
             **{
                 key: value
                 for key, value in stain_config.items()
@@ -1940,6 +2067,18 @@ def _load_preprocessing_config(
         else Path(config_path)
     )
 
-    return load_yaml_config(
-        resolved_config_path
-    )
+    # Parsing the YAML takes about 30 ms and auto mode loads it once per
+    # candidate: keep parsed copies, keyed by the file content, and hand
+    # out deep copies so callers cannot change the cached values.
+    try:
+        content = resolved_config_path.read_bytes()
+    except OSError:
+        return load_yaml_config(resolved_config_path)
+    key = (str(resolved_config_path.resolve()), hashlib.sha256(content).digest())
+    cached = _CONFIG_CACHE.get(key)
+    if cached is None:
+        cached = load_yaml_config(resolved_config_path)
+        if len(_CONFIG_CACHE) >= 16:
+            _CONFIG_CACHE.clear()
+        _CONFIG_CACHE[key] = cached
+    return copy.deepcopy(cached)

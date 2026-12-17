@@ -435,18 +435,21 @@ def test_stage4_with_the_stage_2_and_3_alternatives():
 
 
 def test_stage4_with_robust_deskew_on_a_skewed_probe():
-    image, _ = fixtures.degradation_probe()
+    # Replaces an ink-amount check (skewed / straight dark pixels within 15 %, then 25 %).
+    # That number moved between OpenCV versions (+11 % with 5.0, +17 % with 4.13): the
+    # input and the estimated angle are identical, cv2.warpAffine differs by up to 7 grey
+    # levels, and geometric fold-line removal then deletes word pieces on one version only
+    # (see test_image_enhancement_stage5.py). The count also mixed in canvas border lines.
+    # Measured now, after registration onto the straight ground truth: residual skew, and
+    # recall / ink kept against the straight page (fold-line removal off; it has its own
+    # known-issue test).
+    image, truth = fixtures.degradation_probe()
     overrides = comparison.degradation_overrides("stage4_all", combo=True, geometry=True)
-    overrides.update({"orientation": {"enabled": False}, "perspective": {"enabled": False}})
-    straight = preprocess_image(image, profile="printed-degraded", stage_overrides=overrides)
-    skewed = preprocess_image(fixtures._rotate(image, 3.0, 225), profile="printed-degraded",
-                              stage_overrides=overrides)
-    # robust deskew turns the page back onto an expanded canvas; the ink amount stays
-    # within 25 % (measured +11 % with OpenCV 5.0 and +17 % with 4.13: two rotations
-    # soften and widen strokes, and the interpolation differs between versions)
-    assert skewed.shape[0] >= straight.shape[0] and skewed.shape[1] >= straight.shape[1]
-    assert abs((skewed < 128).sum() / (straight < 128).sum() - 1.0) < 0.25
-
+    overrides.update({"orientation": {"enabled": False}, "perspective": {"enabled": False},
+                      "fold_line_removal": {"enabled": False}})
+    import image_enhancement_combinations as combinations
+    result = combinations.skew_check(image, truth, overrides)
+    assert not combinations.skew_check_failures(result), result
 
 def test_stage_costs_are_reported():
     for variant in ("stain_lab", "bleed_classify", "fold_geometric", "contrast_stretch"):

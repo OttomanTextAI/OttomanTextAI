@@ -117,6 +117,15 @@ threshold:
 pipeline:
   auto_selection:
     preview_max_long_edge: 1100   # auto mode scores candidates on this preview
+    # legacy: similarity to an Otsu threshold of the input (default).
+    # quality: ground-truth-free quality score (src/image_enhancement/auto_quality.py),
+    # ties and low confidence decided by the legacy score / the fallback.
+    method: legacy
+    min_quality: 0.6              # quality: below this, use the fallback
+    tie_margin: 0.005             # quality: candidates this close are tied
+    fallback: legacy              # quality: legacy or a profile name
+    prescreen_max_long_edge: 0    # quality: >0 scores candidates on a smaller preview first
+    prescreen_margin: 0.12        # quality: prescreen drops candidates this far below the best
   upscale:
     max_width: 1000               # upscaling profiles only upscale narrower images
   text_protection:                # printed-degraded: protected text mask

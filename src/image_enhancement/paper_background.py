@@ -94,11 +94,15 @@ def normalized_convolution(values: np.ndarray, weight: np.ndarray, sigma: float,
         numerator = to_full_size(cv2.GaussianBlur(small_weighted, (0, 0), small_sigma * scale), shape)
         denominator = to_full_size(cv2.GaussianBlur(small_weight, (0, 0), small_sigma * scale), shape)
         valid = (denominator > 0.02) & ~filled
+        # the same division as numerator[valid] / denominator[valid], without
+        # boolean indexing (much faster on three channels)
         if values.ndim == 2:
-            result[valid] = numerator[valid] / denominator[valid]
+            np.divide(numerator, denominator, out=result, where=valid)
         else:
-            result[valid] = numerator[valid] / denominator[valid][:, None]
+            np.divide(numerator, denominator[:, :, None], out=result, where=valid[:, :, None])
         filled |= valid
+        if filled.all():
+            break
     return result
 
 
@@ -299,6 +303,25 @@ def bgr_to_lab(image: np.ndarray) -> np.ndarray:
     lab = cv2.cvtColor(np.ascontiguousarray(image[:, :, :3], dtype=np.uint8), cv2.COLOR_BGR2Lab).astype(np.float32)
     lab[:, :, 0] *= 100.0 / 255.0
     lab[:, :, 1:] -= 128.0
+    return lab
+
+
+def working_lab(colour: np.ndarray, max_side: int, cache: dict | None = None) -> np.ndarray:
+    """
+    Lab (bgr_to_lab) of the colour image, blurred 3x3 and reduced to
+    max_side. cache is a dict that lives for one pipeline run: the grey
+    conversion, bleed-through and stain removal use the same colour image,
+    so it is converted once. The cached array is read-only.
+    """
+    key = None
+    if cache is not None:
+        key = (colour.__array_interface__["data"][0], colour.shape, colour.strides, int(max_side))
+        if key in cache:
+            return cache[key]
+    lab = bgr_to_lab(to_working_size(cv2.GaussianBlur(colour, (3, 3), 0), max_side)[0])
+    if cache is not None:
+        lab.setflags(write=False)
+        cache[key] = lab
     return lab
 
 

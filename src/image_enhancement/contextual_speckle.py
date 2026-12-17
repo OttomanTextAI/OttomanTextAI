@@ -148,18 +148,24 @@ def _local_levels(intensity: np.ndarray, body: np.ndarray, paper: np.ndarray, li
     half = _odd(3 * line_height) // 2
     x0, x1 = np.clip(xs - half, 0, width), np.clip(xs + half + 1, 0, width)
     y0, y1 = np.clip(ys - half, 0, height), np.clip(ys + half + 1, 0, height)
-    values = intensity.astype(np.float64)
     levels = []
+    # The sums are integers (8-bit values over 0/1 weights), so integrating
+    # the masked 8-bit image straight into float64 gives exactly the sums of
+    # a float64 product, without full-size float64 copies (memory).
+    eight_bit = intensity.dtype == np.uint8
     for select in (body, paper):
-        weight = select.astype(np.float64)
-        total = cv2.integral(values * weight, sdepth=cv2.CV_64F)
-        count = cv2.integral(weight, sdepth=cv2.CV_64F)
+        if eight_bit:
+            total = cv2.integral(np.where(select, intensity, 0).astype(np.uint8), sdepth=cv2.CV_64F)
+        else:
+            total = cv2.integral(intensity.astype(np.float64) * select, sdepth=cv2.CV_64F)
+        count = cv2.integral(select.astype(np.uint8), sdepth=cv2.CV_64F)
 
         def window(table):
             return table[y1, x1] - table[y0, x1] - table[y1, x0] + table[y0, x0]
 
         sums, counts = window(total), window(count)
-        fallback = float(np.median(values[select])) if select.any() else 255.0
+        del total, count
+        fallback = float(np.median(intensity[select].astype(np.float64))) if select.any() else 255.0
         levels.append(np.where(counts > 0.5, sums / np.maximum(counts, 1e-9), fallback))
     return levels[0], levels[1]
 

@@ -27,7 +27,6 @@ import cv2
 import numpy as np
 
 from src.image_enhancement.paper_background import (
-    bgr_to_lab,
     estimate_paper,
     mark_features,
     normalized_convolution,
@@ -36,7 +35,7 @@ from src.image_enhancement.paper_background import (
     thin_kernel_size,
     tile_size,
     to_full_size,
-    to_working_size,
+    working_lab,
 )
 from src.image_enhancement.utils import is_grayscale, validate_image
 
@@ -90,7 +89,7 @@ def _divide(gray: np.ndarray, background_small: np.ndarray) -> np.ndarray:
     return cv2.divide(gray.astype(np.float32), np.maximum(background, 1.0), scale=255).clip(0, 255).astype(np.uint8)
 
 
-def _colour_marks(gray: np.ndarray, colour: np.ndarray, options: dict[str, Any]):
+def _colour_marks(gray: np.ndarray, colour: np.ndarray, options: dict[str, Any], lab_cache: dict | None = None):
     """
     Marks found in colour as well as in luminance, classified.
 
@@ -99,8 +98,7 @@ def _colour_marks(gray: np.ndarray, colour: np.ndarray, options: dict[str, Any])
     per-pixel chroma difference.
     """
     estimate = estimate_paper(gray, **{key: options[key] for key in _ESTIMATE_KEYS})
-    lab_small, _ = to_working_size(cv2.GaussianBlur(colour, (3, 3), 0), options["working_max_side"])
-    lab = bgr_to_lab(lab_small)
+    lab = working_lab(colour, options["working_max_side"], lab_cache)
     weight = ~(cv2.dilate((estimate.ink | estimate.soft).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
     lab_background = normalized_convolution(lab, weight, estimate.sigma,
                                             fallback=np.broadcast_to(np.median(lab[weight], axis=0),
@@ -149,12 +147,14 @@ def _darken_colour_marks(result: np.ndarray, ink: np.ndarray, chroma: np.ndarray
 
 
 def suppress_stains_alternative(image: np.ndarray, colour_image: np.ndarray | None = None,
-                                method: str = "masked", **options: Any) -> tuple[np.ndarray, dict]:
+                                method: str = "masked", lab_cache: dict | None = None,
+                                **options: Any) -> tuple[np.ndarray, dict]:
     """
     Stain-suppressed grey image and a short report (no image content).
 
     image is the grey image of the pipeline; colour_image (same size) is used
     by "lab" only. "legacy" is not handled here: call suppress_stains().
+    lab_cache: see paper_background.working_lab.
     """
     gray = _gray(image)
     if method not in ("masked", "lab"):
@@ -169,7 +169,7 @@ def suppress_stains_alternative(image: np.ndarray, colour_image: np.ndarray | No
         info = {"method": "masked" if method == "masked" else "lab (grey input: masked)",
                 "soft_marks_pixels": int(estimate.soft.sum()), "ink_pixels": int(estimate.ink.sum())}
         return _divide(gray, estimate.background), info
-    estimate, ink, stains, chroma, info = _colour_marks(gray, colour, settings)
+    estimate, ink, stains, chroma, info = _colour_marks(gray, colour, settings, lab_cache)
     weight = ~(cv2.dilate(ink.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
     background = np.maximum(normalized_convolution(estimate.gray, weight, estimate.sigma,
                                                    fallback=estimate.coarse), 1.0)
@@ -179,7 +179,8 @@ def suppress_stains_alternative(image: np.ndarray, colour_image: np.ndarray | No
     return result, info
 
 
-def colour_contrast_gray(colour_image: np.ndarray, **options: Any) -> tuple[np.ndarray, dict]:
+def colour_contrast_gray(colour_image: np.ndarray, lab_cache: dict | None = None,
+                         **options: Any) -> tuple[np.ndarray, dict]:
     """
     Grey conversion that keeps coloured marks: luminance (cv2 BGR2GRAY),
     then sharp marks of a colour other than the paper's are darkened by
@@ -199,6 +200,6 @@ def colour_contrast_gray(colour_image: np.ndarray, **options: Any) -> tuple[np.n
     colour = _colour(bgr, gray.shape)
     if colour is None:
         return gray, {"method": "colour_contrast (grey input: luminance)"}
-    _, ink, _, chroma, info = _colour_marks(gray, colour, settings)
+    _, ink, _, chroma, info = _colour_marks(gray, colour, settings, lab_cache)
     info["method"] = "colour_contrast"
     return _darken_colour_marks(gray, ink, chroma, settings["colour_gain"], settings["chroma_contrast"]), info

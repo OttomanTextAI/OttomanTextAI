@@ -30,7 +30,6 @@ import cv2
 import numpy as np
 
 from src.image_enhancement.paper_background import (
-    bgr_to_lab,
     coarse_background,
     mark_features,
     noise_level,
@@ -39,6 +38,7 @@ from src.image_enhancement.paper_background import (
     tile_size,
     to_full_size,
     to_working_size,
+    working_lab,
 )
 from src.image_enhancement.utils import is_grayscale, validate_image
 
@@ -71,7 +71,7 @@ def _otsu(values: np.ndarray) -> float:
 
 
 def suppress_bleed_through_classified(image: np.ndarray, colour_image: np.ndarray | None = None,
-                                      **options: Any) -> tuple[np.ndarray, dict]:
+                                      lab_cache: dict | None = None, **options: Any) -> tuple[np.ndarray, dict]:
     """Grey image with soft light marks replaced by paper, and a report (counts only)."""
     validate_image(image)
     if not is_grayscale(image):
@@ -132,7 +132,7 @@ def suppress_bleed_through_classified(image: np.ndarray, colour_image: np.ndarra
         if not (np.array_equal(bgr[:, :, 0], bgr[:, :, 1]) and np.array_equal(bgr[:, :, 1], bgr[:, :, 2])):
             colour = bgr
     if colour is not None and bleed_labels.any():
-        lab = bgr_to_lab(to_working_size(cv2.GaussianBlur(colour, (3, 3), 0), settings["working_max_side"])[0])
+        lab = working_lab(colour, settings["working_max_side"], lab_cache)
         lab_background = normalized_convolution(lab, weight, sigma,
                                                 fallback=np.broadcast_to(np.median(lab[weight], axis=0), lab.shape))
         delta = lab - lab_background
