@@ -1,0 +1,243 @@
+"""
+Stage parameters and internal stage overrides for preprocess_image().
+
+DEFAULT_PIPELINE_PARAMETERS holds values that used to be written inline in
+preprocess.py. They can be set in the optional "pipeline" section of
+configs/image_enhancement.yaml; missing keys fall back to these defaults,
+which are the previous inline values, so outputs do not change.
+
+Stage overrides (preprocess_image(..., stage_overrides=...)) switch single
+stages on or off and replace their parameters, so stages can be evaluated
+independently. They are for internal evaluation only: enhance_image() and
+the HTTP API do not accept them.
+
+    stage_overrides = {
+        "deskew": {"enabled": False},
+        "threshold": {"method": "adaptive", "block_size": 41},
+    }
+
+Unknown stages, unknown parameters and invalid values raise TypeError or
+ValueError before any image is processed.
+"""
+
+from __future__ import annotations
+
+import copy
+from numbers import Real
+from typing import Any, Callable
+
+DEFAULT_PIPELINE_PARAMETERS: dict[str, dict[str, Any]] = {
+    "auto_selection": {"preview_max_long_edge": 1100},
+    "upscale": {"max_width": 1000},
+    "text_protection": {
+        "mask_padding": 1,
+        "long_artifact_horizontal_ratio": 0.18,
+        "long_artifact_vertical_ratio": 0.12,
+    },
+    "faint_text_recovery": {"block_size": 31, "constant": 3.0},
+    "fold_line_removal": {
+        "horizontal_ratio": 0.18,
+        "vertical_ratio": 0.12,
+        "protection_dilation": 0,
+    },
+    "text_restoration": {"darkness_percentile": 40.0},
+    "speckle_removal_v4": {"max_speckle_area": 20, "text_protection_margin": 3},
+}
+
+
+# --- value validators --------------------------------------------------------
+
+def _is_number(value) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool)
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check(condition: bool, error: type, message: str) -> None:
+    if not condition:
+        raise error(message)
+
+
+def _positive_int(name, value):
+    _check(_is_int(value), TypeError, f"{name} must be an integer.")
+    _check(value > 0, ValueError, f"{name} must be greater than zero.")
+
+
+def _non_negative_int(name, value):
+    _check(_is_int(value), TypeError, f"{name} must be an integer.")
+    _check(value >= 0, ValueError, f"{name} must not be negative.")
+
+
+def _positive_number(name, value):
+    _check(_is_number(value), TypeError, f"{name} must be numeric.")
+    _check(value > 0, ValueError, f"{name} must be greater than zero.")
+
+
+def _non_negative_number(name, value):
+    _check(_is_number(value), TypeError, f"{name} must be numeric.")
+    _check(value >= 0, ValueError, f"{name} must not be negative.")
+
+
+def _number(name, value):
+    _check(_is_number(value), TypeError, f"{name} must be numeric.")
+
+
+def _ratio(name, value):
+    _check(_is_number(value), TypeError, f"{name} must be numeric.")
+    _check(0 < value <= 1, ValueError, f"{name} must be in (0, 1].")
+
+
+def _percentile(name, value):
+    _check(_is_number(value), TypeError, f"{name} must be numeric.")
+    _check(0 <= value <= 100, ValueError, f"{name} must be in [0, 100].")
+
+
+def _odd_block_size(name, value):
+    _check(_is_int(value), TypeError, f"{name} must be an integer.")
+    _check(value > 1 and value % 2 == 1, ValueError, f"{name} must be an odd integer greater than 1.")
+
+
+def _int_pair(name, value):
+    _check(isinstance(value, (list, tuple)) and len(value) == 2, TypeError,
+           f"{name} must contain two integers.")
+    for item in value:
+        _positive_int(name, item)
+
+
+def _threshold_method(name, value):
+    _check(isinstance(value, str), TypeError, f"{name} must be a string.")
+    _check(value.strip().lower() in {"otsu", "adaptive"}, ValueError,
+           f"{name} must be 'otsu' or 'adaptive'.")
+
+
+Validator = Callable[[str, Any], None]
+
+# stage -> {parameter: validator}. "enabled" is accepted for every stage.
+STAGES: dict[str, dict[str, Validator]] = {
+    "orientation": {},
+    "perspective": {},
+    "deskew": {},
+    "text_region_crop": {
+        "horizontal_kernel_width": _positive_int,
+        "vertical_kernel_height": _positive_int,
+        "min_region_area_ratio": _ratio,
+        "padding": _non_negative_int,
+    },
+    "upscale": {"factor": _positive_number, "max_width": _positive_int},
+    "text_protection": {
+        "mask_padding": _non_negative_int,
+        "long_artifact_horizontal_ratio": _ratio,
+        "long_artifact_vertical_ratio": _ratio,
+    },
+    "denoise": {
+        "diameter": _positive_int,
+        "sigma_color": _positive_number,
+        "sigma_space": _positive_number,
+    },
+    "background_normalization": {"kernel_size": _positive_int},
+    "bleed_through": {
+        "background_kernel_size": _positive_int,
+        "min_contrast": _non_negative_number,
+        "foreground_gain": _positive_number,
+        "edge_threshold": _non_negative_number,
+        "connectivity_kernel_size": _positive_int,
+    },
+    "stain_suppression": {"kernel_size": _positive_int},
+    "clahe": {"clip_limit": _positive_number, "tile_grid_size": _int_pair},
+    "line_removal": {
+        "min_line_length_ratio": _ratio,
+        "max_line_gap": _non_negative_int,
+        "hough_threshold": _positive_int,
+        "line_thickness": _positive_int,
+    },
+    "threshold": {"method": _threshold_method, "block_size": _odd_block_size, "constant": _number},
+    "faint_text_recovery": {"block_size": _odd_block_size, "constant": _number},
+    "fold_line_removal": {
+        "horizontal_ratio": _ratio,
+        "vertical_ratio": _ratio,
+        "protection_dilation": _non_negative_int,
+    },
+    "text_restoration": {"darkness_percentile": _percentile},
+    "speckle_removal_v4": {"max_speckle_area": _positive_int, "text_protection_margin": _non_negative_int},
+    "morphology": {"kernel_size": _positive_int, "iterations": _positive_int},
+    "speckle_removal": {
+        "min_area": _positive_int,
+        "anchor_area": _positive_int,
+        "horizontal_distance": _positive_int,
+        "vertical_distance": _positive_int,
+    },
+    "speckle_removal_v2": {
+        "min_area": _positive_int,
+        "text_anchor_area": _positive_int,
+        "horizontal_distance": _positive_int,
+        "vertical_distance": _positive_int,
+        "max_isolated_distance": _positive_int,
+    },
+    "speckle_removal_v3": {
+        "min_area": _positive_int,
+        "line_kernel_width": _positive_int,
+        "line_kernel_height": _positive_int,
+        "line_dilation_iterations": _positive_int,
+        "safe_vertical_margin": _non_negative_int,
+    },
+}
+
+# Parameters of the YAML "pipeline" section (a subset of the stages above).
+PIPELINE_SECTION: dict[str, dict[str, Validator]] = {
+    "auto_selection": {"preview_max_long_edge": _positive_int},
+    **{stage: {name: STAGES[stage][name] for name in DEFAULT_PIPELINE_PARAMETERS[stage]}
+       for stage in DEFAULT_PIPELINE_PARAMETERS if stage != "auto_selection"},
+}
+
+
+def _validate_section(data: Any, schema: dict[str, dict[str, Validator]], where: str,
+                      allow_enabled: bool) -> dict[str, dict[str, Any]]:
+    if data is None:
+        return {}
+    _check(isinstance(data, dict), TypeError, f"{where} must be a mapping of stage names.")
+    unknown = sorted(set(data) - set(schema))
+    _check(not unknown, ValueError, f"{where}: unknown stages {unknown}. Supported: {sorted(schema)}.")
+    resolved = {}
+    for stage, values in data.items():
+        values = {} if values is None else values
+        _check(isinstance(values, dict), TypeError, f"{where}.{stage} must be a mapping.")
+        allowed = set(schema[stage]) | ({"enabled"} if allow_enabled else set())
+        unknown = sorted(set(values) - allowed)
+        _check(not unknown, ValueError,
+               f"{where}.{stage}: unknown parameters {unknown}. Supported: {sorted(allowed)}.")
+        for name, value in values.items():
+            if name == "enabled":
+                _check(isinstance(value, bool), TypeError, f"{where}.{stage}.enabled must be true or false.")
+            else:
+                schema[stage][name](f"{where}.{stage}.{name}", value)
+        resolved[stage] = dict(values)
+    return resolved
+
+
+def validate_stage_overrides(stage_overrides: Any) -> dict[str, dict[str, Any]]:
+    return _validate_section(stage_overrides, STAGES, "stage_overrides", allow_enabled=True)
+
+
+def load_pipeline_parameters(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Defaults updated with the YAML "pipeline" section (validated)."""
+    section = _validate_section(config.get("pipeline"), PIPELINE_SECTION, "pipeline", allow_enabled=False)
+    parameters = copy.deepcopy(DEFAULT_PIPELINE_PARAMETERS)
+    for stage, values in section.items():
+        parameters[stage].update(values)
+    return parameters
+
+
+class StageSettings:
+    """Answers "is this stage on?" and "with which parameters?" for one run."""
+
+    def __init__(self, overrides: dict[str, dict[str, Any]] | None = None):
+        self.overrides = overrides or {}
+
+    def enabled(self, stage: str, default: bool) -> bool:
+        return bool(self.overrides.get(stage, {}).get("enabled", default))
+
+    def params(self, stage: str, base: dict[str, Any]) -> dict[str, Any]:
+        values = {key: value for key, value in self.overrides.get(stage, {}).items() if key != "enabled"}
+        return {**base, **values}

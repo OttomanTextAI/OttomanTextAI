@@ -85,6 +85,31 @@ threshold:
     block_size: 51
     constant: 8
 
+# Values formerly written inline in src/image_enhancement/preprocess.py.
+# Defaults live in src/image_enhancement/pipeline_config.py and are equal to
+# these, so removing a key here does not change the output.
+pipeline:
+  auto_selection:
+    preview_max_long_edge: 1100   # auto mode scores candidates on this preview
+  upscale:
+    max_width: 1000               # upscaling profiles only upscale narrower images
+  text_protection:                # printed-degraded: protected text mask
+    mask_padding: 1
+    long_artifact_horizontal_ratio: 0.18
+    long_artifact_vertical_ratio: 0.12
+  faint_text_recovery:
+    block_size: 31
+    constant: 3.0
+  fold_line_removal:
+    horizontal_ratio: 0.18
+    vertical_ratio: 0.12
+    protection_dilation: 0
+  text_restoration:
+    darkness_percentile: 40.0
+  speckle_removal_v4:
+    max_speckle_area: 20
+    text_protection_margin: 3
+
 deskew:
   minimum_text_line_count: 2
   minimum_aspect_ratio: 1.5

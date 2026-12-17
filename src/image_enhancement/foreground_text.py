@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+from src.image_enhancement.debug import debug_log
+
 import time
 
 from src.image_enhancement.utils import (
@@ -320,32 +322,32 @@ def classify_text_regions(
             }
         )
 
-    print(
+    debug_log(
         f"[CLASSIFY] analysis: {analysis_total:.3f}s",
         flush=True,
     )
 
-    print(
+    debug_log(
         f"[CLASSIFY] features: {features_total:.3f}s",
         flush=True,
     )
 
-    print(
+    debug_log(
         f"[CLASSIFY] structure: {structure_total:.3f}s",
         flush=True,
     )
 
-    print(
+    debug_log(
         f"[CLASSIFY] alignment: {alignment_total:.3f}s",
         flush=True,
     )
 
-    print(
+    debug_log(
         f"[CLASSIFY] repetition: {repetition_total:.3f}s",
         flush=True,
     )
 
-    print(
+    debug_log(
         f"[CLASSIFY] coverage: {coverage_total:.3f}s",
         flush=True,
     )
@@ -396,7 +398,7 @@ def classify_text_regions(
             / max(region_height, 1)
         )
 
-        print(
+        debug_log(
             "[REGION DEBUG]",
             {
                 "combined": round(combined_score, 3),
@@ -474,7 +476,7 @@ def classify_text_regions(
         result["classification"] = classification
         result["threshold"] = foreground_threshold
 
-        print(
+        debug_log(
             "[CLASSIFICATION]",
             {
                 "region": result["region"],

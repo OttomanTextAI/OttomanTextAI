@@ -4,6 +4,9 @@ from pathlib import Path
 
 import numpy as np
 import cv2
+import pytest
+
+import image_enhancement_fixtures as fixtures
 
 from src.common.config import load_yaml_config
 from src.image_enhancement.deskew import deskew_image
@@ -45,14 +48,37 @@ from src.image_enhancement.perspective import (
     correct_perspective,
 )
 
+# Local sample scans are not in the repository (data/raw/ is ignored by
+# git). Every test that used them now runs on a synthetic fixture, and also
+# on the local scan when it is present.
 INPUT_PATH = Path("data/raw/ground_truth/sample_01.png")
-OUTPUT_PATH = Path("data/processed/test_output.png")
 CONFIG_PATH = Path(
     "configs/image_enhancement.yaml"
 )
 SAMPLE_03_PATH = Path(
     "data/raw/ground_truth/sample_03.png"
 )
+
+SOURCES = ["synthetic", "local"]
+
+
+def _document(source: str, local_path: Path, synthetic) -> np.ndarray:
+    if source == "synthetic":
+        return synthetic()
+    if not local_path.is_file():
+        pytest.skip(f"local sample {local_path} not present (data/raw/ is not in git)")
+    return read_image(local_path)
+
+
+def _document_file(source: str, local_path: Path, synthetic, tmp_path: Path) -> Path:
+    if source == "local":
+        _document(source, local_path, synthetic)  # skips when missing
+        return local_path
+    path = tmp_path / "synthetic_input.png"
+    ok, data = cv2.imencode(".png", synthetic())
+    assert ok
+    path.write_bytes(data.tobytes())
+    return path
 
 def test_convert_to_grayscale() -> None:
     """Test that a color image is converted to grayscale."""
@@ -65,15 +91,19 @@ def test_convert_to_grayscale() -> None:
     assert grayscale_image.dtype == np.uint8
 
 
-def test_preprocess_image_file() -> None:
+@pytest.mark.parametrize("source", SOURCES)
+def test_preprocess_image_file(source, tmp_path) -> None:
     """Test that preprocessing produces a non-empty output image."""
+    input_path = _document_file(source, INPUT_PATH, fixtures.printed_clean, tmp_path)
+    output_path = tmp_path / "test_output.png"
+
     processed_image = preprocess_image_file(
-        INPUT_PATH,
-        OUTPUT_PATH,
+        input_path,
+        output_path,
     )
 
     assert processed_image.size > 0
-    assert OUTPUT_PATH.exists()
+    assert output_path.exists()
 
 
 def test_apply_otsu_threshold() -> None:
@@ -121,11 +151,13 @@ def test_reduce_noise() -> None:
     assert denoised_image.dtype == np.uint8
     assert denoised_image.size > 0
 
-def test_deskew_image() -> None:
+@pytest.mark.parametrize("source", SOURCES)
+def test_deskew_image(source) -> None:
     """Test that deskewing reduces the detected text-line angle."""
-    image = read_image(SAMPLE_03_PATH)
+    image = _document(source, SAMPLE_03_PATH, fixtures.skewed)
 
     original_angle = estimate_skew_angle(image)
+    assert abs(original_angle) > 1.0  # the input really is skewed
     deskewed_image = deskew_image(
         image,
         angle=original_angle,
@@ -138,9 +170,10 @@ def test_deskew_image() -> None:
     assert deskewed_image.dtype == image.dtype
     assert abs(deskewed_angle) < abs(original_angle)
 
-def test_correct_perspective() -> None:
+@pytest.mark.parametrize("source", SOURCES)
+def test_correct_perspective(source) -> None:
     """Test that perspective correction returns a valid image."""
-    image = read_image(SAMPLE_03_PATH)
+    image = _document(source, SAMPLE_03_PATH, fixtures.skewed)
 
     corrected_image = correct_perspective(image)
 
@@ -181,9 +214,10 @@ def test_load_image_enhancement_config() -> None:
     assert clahe_config["clip_limit"] > 0
     assert len(clahe_config["tile_grid_size"]) == 2
 
-def test_enhance_image_bytes() -> None:
+@pytest.mark.parametrize("source", SOURCES)
+def test_enhance_image_bytes(source) -> None:
     """Test the byte-based image enhancement integration function."""
-    image = read_image(INPUT_PATH)
+    image = _document(source, INPUT_PATH, fixtures.printed_clean)
 
     encoding_succeeded, encoded_image = cv2.imencode(
         ".png",

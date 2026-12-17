@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+from src.image_enhancement.debug import debug_log
+
 from src.image_enhancement.utils import validate_image
 
 
@@ -607,54 +609,54 @@ def remove_isolated_speckles_v4(
     # Debug output
     # -------------------------------------------------
 
-    print(
+    debug_log(
         "\n===== SPECKLE V4 DEBUG =====",
         flush=True,
     )
 
-    print(
+    debug_log(
         "Total components:",
         component_count - 1,
         flush=True,
     )
 
-    print(
+    debug_log(
         "<= 10 px:",
         count_0_10,
         flush=True,
     )
 
-    print(
+    debug_log(
         "11-20 px:",
         count_11_20,
         flush=True,
     )
 
-    print(
+    debug_log(
         "21-40 px:",
         count_21_40,
         flush=True,
     )
 
-    print(
+    debug_log(
         "> 40 px:",
         count_over_40,
         flush=True,
     )
 
-    print(
+    debug_log(
         "Protected small components:",
         protected_small,
         flush=True,
     )
 
-    print(
+    debug_log(
         "Removed small components:",
         removed_small,
         flush=True,
     )
 
-    print(
+    debug_log(
         "============================",
         flush=True,
     )

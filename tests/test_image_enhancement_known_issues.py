@@ -1,0 +1,138 @@
+"""
+KNOWN ISSUES of the current image-enhancement pipeline, measured on
+synthetic probes with ground truth (see tests/image_enhancement_quality.py).
+
+Every test marked xfail(strict=True) asserts the DESIRED behaviour and fails
+today. They are expected failures, reported as "xfailed", not hidden: when a
+later change fixes an issue, the test passes, strict mode turns that into a
+failure, and the marker must be removed in the same change. The algorithms
+are deliberately not changed here.
+
+Tests without the marker are controls: they show the measurement itself
+works (the same probe passes on another profile or setting).
+
+Numbers in the reasons were measured with OpenCV 5.0.0 / NumPy 2.4.6
+(scripts/image_enhancement/measure_quality.py prints the full table).
+"""
+
+import pytest
+
+import image_enhancement_quality as quality
+
+KNOWN = "KNOWN ISSUE (measured, not fixed yet): "
+
+
+def known_issue(reason):
+    return pytest.mark.xfail(strict=True, reason=KNOWN + reason)
+
+
+# --- dot / haraka loss ----------------------------------------------------------
+
+@known_issue("printed-degraded removes 30-45 % of dots with radius <= 2 px; "
+             "cause: speckle_removal_v4 (max_speckle_area 20) - without it all dots stay")
+@pytest.mark.parametrize("radius", [1.0, 1.5, 2.0])
+def test_printed_degraded_keeps_small_dots(radius):
+    assert quality.dot_retention("printed-degraded", radius) >= 0.95
+
+
+@pytest.mark.parametrize("profile", ["printed", "delicate"])
+@pytest.mark.parametrize("radius", [1.0, 1.5, 2.0])
+def test_control_other_profiles_keep_small_dots(profile, radius):
+    assert quality.dot_retention(profile, radius) >= 0.95
+
+
+def test_control_dot_loss_comes_from_speckle_removal_v4():
+    image, truth = quality.fixtures.dot_probe(1.5)
+    without_v4 = quality.run(image, "printed-degraded",
+                             {**quality.NO_GEOMETRY, "speckle_removal_v4": {"enabled": False}})
+    ink = quality.output_ink(without_v4, image.shape)
+    kept = sum(ink[max(0, cy - 2):cy + 3, max(0, cx - 2):cx + 3].any() for cx, cy, _ in truth["dots"])
+    assert kept / len(truth["dots"]) >= 0.95
+
+
+# --- hollow thick strokes ---------------------------------------------------------
+
+@known_issue("delicate hollows strokes >= 16 px wide (core fill 0.31 at 16 px, 0 at 24 px); "
+             "cause: adaptive threshold block_size 31 after x2 upscaling is narrower than the stroke")
+@pytest.mark.parametrize("width", [16, 24])
+def test_delicate_keeps_thick_strokes_filled(width):
+    assert quality.thick_stroke_fill("delicate")[width] >= 0.9
+
+
+@known_issue("printed-degraded hollows strokes >= 24 px wide (core fill 0.23 at 24 px); "
+             "cause: background_normalization kernel_size 31 flattens wide strokes")
+def test_printed_degraded_keeps_thick_strokes_filled():
+    assert quality.thick_stroke_fill("printed-degraded")[24] >= 0.9
+
+
+@pytest.mark.parametrize("profile", ["printed", "manuscript"])
+def test_control_global_threshold_keeps_thick_strokes_filled(profile):
+    assert min(quality.thick_stroke_fill(profile).values()) >= 0.9
+
+
+@pytest.mark.parametrize("profile", ["printed-degraded", "delicate"])
+def test_control_normal_strokes_are_not_hollowed(profile):
+    fill = quality.thick_stroke_fill(profile)
+    assert fill[4] >= 0.9 and fill[8] >= 0.9
+
+
+# --- thin line loss -----------------------------------------------------------------
+
+@known_issue("printed drops faint hairlines (ink 160 on paper 236, 1-2 px): recall 0; "
+             "cause: one global Otsu threshold set by the dark text")
+@pytest.mark.parametrize("thickness", [1, 2])
+def test_printed_keeps_faint_hairlines(thickness):
+    assert quality.thin_line_recall("printed")[(160.0, thickness)] >= 0.9
+
+
+@pytest.mark.parametrize("profile", ["printed", "printed-degraded", "delicate"])
+def test_control_dark_hairlines_are_kept(profile):
+    recall = quality.thin_line_recall(profile)
+    assert all(recall[(ink, thickness)] >= 0.9 for ink in (30.0, 110.0) for thickness in (1, 2))
+
+
+@pytest.mark.parametrize("profile", ["printed-degraded", "delicate"])
+def test_control_adaptive_profiles_keep_faint_hairlines(profile):
+    recall = quality.thin_line_recall(profile)
+    assert recall[(160.0, 1)] >= 0.9 and recall[(160.0, 2)] >= 0.9
+
+
+# --- deskew cropping ------------------------------------------------------------------
+
+@known_issue("deskew rotates on a canvas of the same size: on a tightly cropped skewed page "
+             "3.8 % (2 deg), 5.5 % (4 deg), 6.7 % (6 deg) of the ink is cut off at the corners")
+@pytest.mark.parametrize("angle", [2.0, 4.0, 6.0])
+def test_deskew_keeps_all_ink(angle):
+    assert quality.deskew_ink_kept(angle)["ink_kept"] >= 0.995
+
+
+@known_issue("deskew fills uncovered corners with pure white (255) instead of the paper tone "
+             "(237 here), adding artificial edges on grey or tinted paper")
+def test_deskew_fills_corners_with_the_paper_tone():
+    assert quality.deskew_ink_kept(4.0)["white_fill_ratio"] < 0.001
+
+
+def test_control_deskew_estimates_the_angle_direction():
+    for angle in (2.0, 4.0):
+        estimated = quality.deskew_ink_kept(angle)["estimated_angle"]
+        assert estimated < 0 and abs(abs(estimated) - angle) < 0.5
+
+
+# --- automatic profile selection ----------------------------------------------------
+
+@known_issue("auto picks printed on a strongly shaded page (ground-truth F1 0.93) although "
+             "delicate reaches 0.999; cause: candidates are scored by similarity to a plain "
+             "Otsu threshold of the input, so the Otsu-like profile always scores ~1.0")
+def test_auto_picks_a_near_best_profile_on_a_shaded_page():
+    assert quality.auto_behaviour("shadow")["f1_lost_by_auto"] <= 0.01
+
+
+@pytest.mark.parametrize("name", ["clean", "low_contrast", "degraded", "thin_strokes"])
+def test_control_auto_choice_is_near_best_on_other_probes(name):
+    assert quality.auto_behaviour(name)["f1_lost_by_auto"] <= 0.01
+
+
+@pytest.mark.parametrize("name", ["clean", "degraded", "shadow"])
+def test_control_auto_choice_is_stable_under_small_brightness_changes(name):
+    choices = quality.auto_stability(name)
+    assert len(set(choices.values())) == 1, choices

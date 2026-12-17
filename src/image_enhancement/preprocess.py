@@ -74,6 +74,19 @@ from src.image_enhancement.orientation import (
     correct_document_orientation,
 )
 
+from src.image_enhancement.debug import (
+    current_run,
+    debug_log,
+    debug_run,
+    save_debug_image,
+)
+
+from src.image_enhancement.pipeline_config import (
+    StageSettings,
+    load_pipeline_parameters,
+    validate_stage_overrides,
+)
+
 
 SUPPORTED_THRESHOLD_METHODS = {
     "otsu",
@@ -587,7 +600,7 @@ def _score_enhancement_candidate(
         foreground_ratio > 0.45
         and blob_score <= 0.05
     ):
-        print(
+        debug_log(
             "[SCORE REJECTED]",
             {
                 "reason": "mostly_black_large_blob",
@@ -623,7 +636,7 @@ def _score_enhancement_candidate(
         + 0.15 * component_score
     )
 
-    print(
+    debug_log(
         "[SCORE DETAILS]",
         {
             "edge_f1": round(
@@ -702,9 +715,17 @@ def _score_enhancement_candidate(
 def _select_auto_profile(
     image: np.ndarray,
     config_path: str | Path | None = None,
+    stage_overrides: dict | None = None,
 ) -> str:
+    pipeline_parameters = load_pipeline_parameters(
+        _load_preprocessing_config(config_path)
+    )
+
     preview = _create_auto_preview(
-        image
+        image,
+        max_long_edge=pipeline_parameters["auto_selection"][
+            "preview_max_long_edge"
+        ],
     )
 
     scores = {}
@@ -715,6 +736,7 @@ def _select_auto_profile(
             preview,
             config_path=config_path,
             profile=candidate_profile,
+            stage_overrides=stage_overrides,
         )
 
         score, candidate_details = _score_enhancement_candidate(
@@ -726,7 +748,7 @@ def _select_auto_profile(
         scores[candidate_profile] = score
         details[candidate_profile] = candidate_details
 
-        print(
+        debug_log(
             "[AUTO CANDIDATE]",
             candidate_profile,
             round(score, 3),
@@ -781,7 +803,7 @@ def _select_auto_profile(
         ):
             selected_profile = second_profile
 
-            print(
+            debug_log(
                 "[AUTO TIE-BREAK]",
                 {
                     "original": best_profile,
@@ -793,7 +815,7 @@ def _select_auto_profile(
                 flush=True,
             )
 
-    print(
+    debug_log(
             "[AUTO PROFILE]",
             {
                 profile: round(score, 3)
@@ -812,6 +834,34 @@ def preprocess_image(
     threshold_method: str | None = None,
     config_path: str | Path | None = None,
     profile: str = "printed",
+    stage_overrides: dict | None = None,
+) -> np.ndarray:
+    """
+    Run the preprocessing pipeline (see _preprocess_image for the stages).
+
+    stage_overrides is for internal evaluation only (see
+    pipeline_config.py); None keeps the configured behaviour. Intermediate
+    images are written to disk and diagnostics printed only when debugging
+    is explicitly enabled (see debug.py).
+    """
+    validated_overrides = validate_stage_overrides(stage_overrides)
+
+    with debug_run():
+        return _preprocess_image(
+            image,
+            threshold_method=threshold_method,
+            config_path=config_path,
+            profile=profile,
+            stage_overrides=validated_overrides,
+        )
+
+
+def _preprocess_image(
+    image: np.ndarray,
+    threshold_method: str | None,
+    config_path: str | Path | None,
+    profile: str,
+    stage_overrides: dict,
 ) -> np.ndarray:
     """
     Apply the default preprocessing pipeline to an image.
@@ -844,6 +894,9 @@ def preprocess_image(
         config_path
     )
 
+    pipeline_parameters = load_pipeline_parameters(config)
+    stages = StageSettings(stage_overrides)
+
     profiles = config["profiles"]
 
     normalized_profile = profile.strip().lower()
@@ -852,6 +905,7 @@ def preprocess_image(
         normalized_profile = _select_auto_profile(
             image,
             config_path=config_path,
+            stage_overrides=stage_overrides,
         )
 
         if normalized_profile not in profiles:
@@ -867,49 +921,60 @@ def preprocess_image(
     profile_config = profiles[
         normalized_profile
     ]
-    print(
+    debug_log(
         "\n===== IMAGE ENHANCEMENT DEBUG =====",
         flush=True,
     )
 
-    print(
+    debug_log(
         "PROFILE:",
         profile,
         flush=True,
     )
 
-    print(
+    debug_log(
         "PROFILE CONFIG:",
         profile_config,
         flush=True,
     )
 
-    print(
+    debug_log(
         "THRESHOLD METHOD:",
         profile_config["threshold_method"],
         flush=True,
     )
 
-    print(
+    debug_log(
         "CLAHE:",
         profile_config["clahe_enabled"],
         flush=True,
     )
 
-    print(
+    debug_log(
         "STAIN:",
         profile_config["stain_suppression_enabled"],
         flush=True,
     )
 
-    print(
+    debug_log(
         "===================================",
         flush=True,
     )
+    threshold_overrides = stage_overrides.get("threshold", {})
+
+    if threshold_method is not None and "method" in threshold_overrides:
+        raise ValueError(
+            "Pass the threshold method either as threshold_method "
+            "or in stage_overrides['threshold'], not both."
+        )
+
     selected_threshold_method = (
-                profile_config["threshold_method"]
-                if threshold_method is None
-                else threshold_method
+                threshold_method
+                if threshold_method is not None
+                else threshold_overrides.get(
+                    "method",
+                    profile_config["threshold_method"],
+                )
             )
     normalized_threshold_method = _validate_threshold_method(
                 selected_threshold_method
@@ -928,60 +993,100 @@ def preprocess_image(
         **profile_config.get("adaptive", {}),
     }
 
-    denoise_config = {
+    # Stage overrides (internal evaluation only) replace single parameters;
+    # without overrides every value below is the configured one.
+    adaptive_config.update({
+        key: value
+        for key, value in threshold_overrides.items()
+        if key in ("block_size", "constant")
+    })
+
+    denoise_config = stages.params("denoise", {
         **enhancement_config["denoise"],
         **profile_config.get("denoise", {}),
-    }
+    })
 
-    clahe_config = {
+    clahe_config = stages.params("clahe", {
         **enhancement_config["clahe"],
         **profile_config.get("clahe", {}),
-    }
+    })
 
-    background_config = {
+    background_config = stages.params("background_normalization", {
         **enhancement_config["background_normalization"],
         **profile_config.get(
             "background_normalization",
             {},
         ),
-    }
+    })
 
-    stain_config = enhancement_config[
+    stain_config = stages.params("stain_suppression", enhancement_config[
     "stain_suppression"
-    ]
+    ])
     
-    morphology_config = enhancement_config[
+    morphology_config = stages.params("morphology", enhancement_config[
     "morphology"
-    ]
+    ])
 
-    speckle_config = enhancement_config[
+    speckle_config = stages.params("speckle_removal", enhancement_config[
     "speckle_removal"
-    ]
+    ])
 
-    speckle_v2_config = enhancement_config[
+    speckle_v2_config = stages.params("speckle_removal_v2", enhancement_config[
         "speckle_removal_v2"
-    ]
+    ])
 
-    speckle_v3_config = enhancement_config[
+    speckle_v3_config = stages.params("speckle_removal_v3", enhancement_config[
         "speckle_removal_v3"
-    ]
+    ])
 
 
-    bleed_through_config = enhancement_config[
+    bleed_through_config = stages.params("bleed_through", enhancement_config[
     "bleed_through"
-    ]
+    ])
 
-    line_removal_config = enhancement_config[
+    line_removal_config = stages.params("line_removal", enhancement_config[
         "line_removal"
-    ]
+    ])
 
-    text_region_config = enhancement_config[
+    text_region_config = stages.params("text_region_crop", enhancement_config[
     "text_region"
-    ]
+    ])
+
+    upscale_config = stages.params("upscale", {
+        "factor": profile_config["upscale_factor"],
+        "max_width": pipeline_parameters["upscale"]["max_width"],
+    })
+
+    text_protection_config = stages.params(
+        "text_protection",
+        pipeline_parameters["text_protection"],
+    )
+
+    faint_recovery_config = stages.params(
+        "faint_text_recovery",
+        pipeline_parameters["faint_text_recovery"],
+    )
+
+    fold_line_config = stages.params(
+        "fold_line_removal",
+        pipeline_parameters["fold_line_removal"],
+    )
+
+    text_restoration_config = stages.params(
+        "text_restoration",
+        pipeline_parameters["text_restoration"],
+    )
+
+    speckle_v4_config = stages.params(
+        "speckle_removal_v4",
+        pipeline_parameters["speckle_removal_v4"],
+    )
+
+    is_printed_degraded = normalized_profile == "printed-degraded"
     
     orientation_config = config.get("orientation", {"enabled": False})
 
-    if orientation_config.get("enabled", False):
+    if stages.enabled("orientation", orientation_config.get("enabled", False)):
         (
             orientation_corrected_image,
             rotation_angle,
@@ -992,22 +1097,28 @@ def preprocess_image(
         rotation_angle = 0
         orientation_confidence = 0.0
 
-    perspective_corrected_image = correct_perspective(
-        orientation_corrected_image
-    )
+    if stages.enabled("perspective", True):
+        perspective_corrected_image = correct_perspective(
+            orientation_corrected_image
+        )
+    else:
+        perspective_corrected_image = orientation_corrected_image.copy()
 
-    try:
-        deskewed_image = deskew_image(
-            perspective_corrected_image
-        )
-    except ValueError:
-        deskewed_image = (
-            perspective_corrected_image.copy()
-        )
+    if stages.enabled("deskew", True):
+        try:
+            deskewed_image = deskew_image(
+                perspective_corrected_image
+            )
+        except ValueError:
+            deskewed_image = (
+                perspective_corrected_image.copy()
+            )
+    else:
+        deskewed_image = perspective_corrected_image.copy()
 
     text_region_image = deskewed_image
 
-    if profile_config["text_region_enabled"]:
+    if stages.enabled("text_region_crop", profile_config["text_region_enabled"]):
         text_region_image = crop_to_text_region(
             deskewed_image,
             horizontal_kernel_width=text_region_config[
@@ -1027,11 +1138,11 @@ def preprocess_image(
     height, width = text_region_image.shape[:2]
 
     if (
-        profile_config["upscale_enabled"]
-        and width < 1000
+        stages.enabled("upscale", profile_config["upscale_enabled"])
+        and width < upscale_config["max_width"]
     ):
-        scale = profile_config[
-            "upscale_factor"
+        scale = upscale_config[
+            "factor"
         ]
 
         text_region_image = cv2.resize(
@@ -1063,21 +1174,13 @@ def preprocess_image(
     very_faint_text_regions = []
     protected_regions = []
 
-    debug_dir = Path(
-        "data/processed/debug"
-    )
-
-    debug_dir.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
 
     foreground_regions = []
     faint_text_regions = []
     very_faint_text_regions = []
     protected_regions = []
 
-    if normalized_profile == "printed-degraded":
+    if stages.enabled("text_protection", is_printed_degraded):
 
         # -----------------------------------------
         # Text region detection
@@ -1089,13 +1192,13 @@ def preprocess_image(
             text_region_image
         )
 
-        print(
+        debug_log(
             "[DEBUG] candidate_regions:",
             len(candidate_regions),
             flush=True,
         )
 
-        print(
+        debug_log(
             f"[TIMING] detect_text_regions: "
             f"{time.perf_counter() - t:.3f}s",
             flush=True,
@@ -1113,7 +1216,7 @@ def preprocess_image(
             candidate_regions,
         )
 
-        print(
+        debug_log(
             f"[TIMING] classify_text_regions: "
             f"{time.perf_counter() - t:.3f}s",
             flush=True,
@@ -1163,25 +1266,25 @@ def preprocess_image(
                 + 1
             )
 
-        print(
+        debug_log(
             "[DEBUG] classification_counts:",
             classification_counts,
             flush=True,
         )
 
-        print(
+        debug_log(
             "[DEBUG] foreground_regions:",
             len(foreground_regions),
             flush=True,
         )
 
-        print(
+        debug_log(
             "[DEBUG] faint_text_regions:",
             len(faint_text_regions),
             flush=True,
         )
 
-        print(
+        debug_log(
             "[DEBUG] very_faint_text_regions:",
             len(very_faint_text_regions),
             flush=True,
@@ -1192,26 +1295,21 @@ def preprocess_image(
         # Debug visualization
         # -----------------------------------------
 
-        debug_faint_regions = (
-            text_region_image.copy()
-        )
-
-        for x, y, w, h in faint_text_regions:
-            cv2.rectangle(
-                debug_faint_regions,
-                (x, y),
-                (x + w, y + h),
-                (0, 255, 0),
-                2,
+        if current_run() is not None:
+            debug_faint_regions = (
+                text_region_image.copy()
             )
 
-        cv2.imwrite(
-            str(
-                debug_dir
-                / "faint_text_regions.png"
-            ),
-            debug_faint_regions,
-        )
+            for x, y, w, h in faint_text_regions:
+                cv2.rectangle(
+                    debug_faint_regions,
+                    (x, y),
+                    (x + w, y + h),
+                    (0, 255, 0),
+                    2,
+                )
+
+            save_debug_image(f"{normalized_profile}_faint_text_regions", debug_faint_regions)
 
 
         # -----------------------------------------
@@ -1225,10 +1323,10 @@ def preprocess_image(
             text_protection_mask = create_pixel_text_mask(
                 text_region_image,
                 protected_regions,
-                padding=1,
+                padding=text_protection_config["mask_padding"],
             )
 
-            print(
+            debug_log(
                 f"[TIMING] create_text_protection_mask: "
                 f"{time.perf_counter() - t:.3f}s",
                 flush=True,
@@ -1236,7 +1334,7 @@ def preprocess_image(
 
         else:
 
-            print(
+            debug_log(
                 "[DEBUG] No protected text regions found. "
                 "Protected cleanup stages will be skipped.",
                 flush=True,
@@ -1252,16 +1350,10 @@ def preprocess_image(
             faint_text_mask = create_pixel_text_mask(
                 text_region_image,
                 faint_text_regions,
-                padding=1,
+                padding=text_protection_config["mask_padding"],
             )
 
-            cv2.imwrite(
-                str(
-                    debug_dir
-                    / "faint_text_mask.png"
-                ),
-                faint_text_mask,
-            )
+            save_debug_image(f"{normalized_profile}_faint_text_mask", faint_text_mask)
 
 
         # -----------------------------------------
@@ -1273,16 +1365,10 @@ def preprocess_image(
             very_faint_text_mask = create_pixel_text_mask(
                 text_region_image,
                 very_faint_text_regions,
-                padding=1,
+                padding=text_protection_config["mask_padding"],
             )
 
-            cv2.imwrite(
-                str(
-                    debug_dir
-                    / "very_faint_text_mask.png"
-                ),
-                very_faint_text_mask,
-            )
+            save_debug_image(f"{normalized_profile}_very_faint_text_mask", very_faint_text_mask)
 
 
         # -----------------------------------------
@@ -1296,12 +1382,16 @@ def preprocess_image(
             text_protection_mask = (
                 remove_long_artifacts_from_text_mask(
                     text_protection_mask,
-                    horizontal_ratio=0.18,
-                    vertical_ratio=0.12,
+                    horizontal_ratio=text_protection_config[
+                        "long_artifact_horizontal_ratio"
+                    ],
+                    vertical_ratio=text_protection_config[
+                        "long_artifact_vertical_ratio"
+                    ],
                 )
             )
 
-            print(
+            debug_log(
                 f"[TIMING] remove_long_artifacts: "
                 f"{time.perf_counter() - t:.3f}s",
                 flush=True,
@@ -1312,20 +1402,23 @@ def preprocess_image(
         text_region_image
     )
 
-    denoised_image = reduce_noise(
-        grayscale_image,
-        diameter=denoise_config["diameter"],
-        sigma_color=denoise_config["sigma_color"],
-        sigma_space=denoise_config["sigma_space"],
-    )
+    if stages.enabled("denoise", True):
+        denoised_image = reduce_noise(
+            grayscale_image,
+            diameter=denoise_config["diameter"],
+            sigma_color=denoise_config["sigma_color"],
+            sigma_space=denoise_config["sigma_space"],
+        )
+    else:
+        denoised_image = grayscale_image.copy()
 
     del grayscale_image
 
     normalized_image = denoised_image
 
-    if profile_config[
+    if stages.enabled("background_normalization", profile_config[
         "background_normalization_enabled"
-    ]:
+    ]):
         t = time.perf_counter()
 
         normalized_image = normalize_background(
@@ -1335,7 +1428,7 @@ def preprocess_image(
             ],
         )
 
-        print(
+        debug_log(
             f"[TIMING] normalize_background: "
             f"{time.perf_counter() - t:.3f}s",
             flush=True,
@@ -1346,7 +1439,7 @@ def preprocess_image(
 
     bleed_suppressed_image = normalized_image
 
-    if  profile_config["bleed_through_enabled"]:
+    if stages.enabled("bleed_through", profile_config["bleed_through_enabled"]):
        bleed_suppressed_image = suppress_bleed_through(
         normalized_image,
         background_kernel_size=bleed_through_config[
@@ -1371,9 +1464,9 @@ def preprocess_image(
             bleed_suppressed_image
         )
 
-    if profile_config[
+    if stages.enabled("stain_suppression", profile_config[
             "stain_suppression_enabled"
-        ]:
+        ]):
 
         stain_suppressed_image = suppress_stains(
                 bleed_suppressed_image,
@@ -1384,7 +1477,7 @@ def preprocess_image(
 
     enhanced_image = stain_suppressed_image
 
-    if profile_config["clahe_enabled"]:
+    if stages.enabled("clahe", profile_config["clahe_enabled"]):
         enhanced_image = apply_clahe(
             stain_suppressed_image,
             clip_limit=clahe_config[
@@ -1399,7 +1492,7 @@ def preprocess_image(
 
     line_cleaned_image = enhanced_image
 
-    if line_removal_config["enabled"]:
+    if stages.enabled("line_removal", line_removal_config["enabled"]):
         line_cleaned_image = remove_long_lines(
             enhanced_image,
             min_line_length_ratio=line_removal_config[
@@ -1417,20 +1510,15 @@ def preprocess_image(
         )
 
 
-    if not profile_config["threshold_enabled"]:
+    if not stages.enabled("threshold", profile_config["threshold_enabled"]):
         return line_cleaned_image
 
     # -----------------------------------------
     # Base threshold
     # -----------------------------------------
 
-    debug_dir = Path("data/processed/debug")
-    debug_dir.mkdir(parents=True, exist_ok=True)
 
-    cv2.imwrite(
-        str(debug_dir / "00_before_threshold.png"),
-        line_cleaned_image,
-    )
+    save_debug_image(f"{normalized_profile}_00_before_threshold", line_cleaned_image)
     t = time.perf_counter()
 
     if normalized_threshold_method == "otsu":
@@ -1448,23 +1536,20 @@ def preprocess_image(
             ],
         )
 
-    print(
+    debug_log(
         f"[TIMING] base_threshold: "
         f"{time.perf_counter() - t:.3f}s",
         flush=True,
     )
 
-    cv2.imwrite(
-        str(debug_dir / "00_after_threshold.png"),
-        binary_image,
-    )
+    save_debug_image(f"{normalized_profile}_00_after_threshold", binary_image)
 
     # -----------------------------------------
     # Faint text recovery
     # -----------------------------------------
 
     if (
-        normalized_profile == "printed-degraded"
+        stages.enabled("faint_text_recovery", is_printed_degraded)
         and faint_text_mask is not None
     ):
         t = time.perf_counter()
@@ -1473,21 +1558,18 @@ def preprocess_image(
             image=line_cleaned_image,
             base_binary=binary_image,
             faint_text_mask=faint_text_mask,
-            block_size=31,
-            constant=3.0,
+            block_size=faint_recovery_config["block_size"],
+            constant=faint_recovery_config["constant"],
         )
 
-        print(
+        debug_log(
             f"[TIMING] faint_text_threshold: "
             f"{time.perf_counter() - t:.3f}s",
             flush=True,
         )
 
 
-    cv2.imwrite(
-        str(debug_dir / "00_after_faint_recovery.png"),
-        binary_image,
-    )
+    save_debug_image(f"{normalized_profile}_00_after_faint_recovery", binary_image)
 
 
     # -----------------------------------------
@@ -1495,7 +1577,7 @@ def preprocess_image(
     # -----------------------------------------
 
     if (
-        normalized_profile == "printed-degraded"
+        stages.enabled("fold_line_removal", is_printed_degraded)
         and text_protection_mask is not None
     ):
         t = time.perf_counter()
@@ -1503,12 +1585,12 @@ def preprocess_image(
         binary_image = remove_fold_lines_with_text_protection(
             binary_image=binary_image,
             text_mask=text_protection_mask,
-            horizontal_ratio=0.18,
-            vertical_ratio=0.12,
-            protection_dilation=0,
+            horizontal_ratio=fold_line_config["horizontal_ratio"],
+            vertical_ratio=fold_line_config["vertical_ratio"],
+            protection_dilation=fold_line_config["protection_dilation"],
         )
 
-        print(
+        debug_log(
             f"[TIMING] fold_line_removal: "
             f"{time.perf_counter() - t:.3f}s",
             flush=True,
@@ -1519,7 +1601,10 @@ def preprocess_image(
     # Text restoration
     # -----------------------------------------
 
-    if text_protection_mask is not None:
+    if (
+        stages.enabled("text_restoration", True)
+        and text_protection_mask is not None
+    ):
         t = time.perf_counter()
 
         binary_image = restore_text_pixels_by_regions(
@@ -1527,22 +1612,17 @@ def preprocess_image(
             binary_image=binary_image,
             text_mask=text_protection_mask,
             regions=protected_regions,
-            darkness_percentile=40.0,
+            darkness_percentile=text_restoration_config["darkness_percentile"],
         )
 
-        print(
+        debug_log(
             f"[TIMING] restore_text_regions: "
             f"{time.perf_counter() - t:.3f}s",
             flush=True,
         )
 
-        debug_dir = Path("data/processed/debug")
-        debug_dir.mkdir(parents=True, exist_ok=True)
 
-        cv2.imwrite(
-            str(debug_dir / "01_before_speckle_v4.png"),
-            binary_image,
-        )
+        save_debug_image(f"{normalized_profile}_01_before_speckle_v4", binary_image)
 
 
     # -----------------------------------------
@@ -1550,7 +1630,7 @@ def preprocess_image(
     # -----------------------------------------
 
     if (
-        normalized_profile == "printed-degraded"
+        stages.enabled("speckle_removal_v4", is_printed_degraded)
         and text_protection_mask is not None
     ):
         t = time.perf_counter()
@@ -1558,22 +1638,19 @@ def preprocess_image(
         binary_image = remove_isolated_speckles_v4(
             image=binary_image,
             text_mask=text_protection_mask,
-            max_speckle_area=20,
-            text_protection_margin=3,
+            max_speckle_area=speckle_v4_config["max_speckle_area"],
+            text_protection_margin=speckle_v4_config["text_protection_margin"],
         )
 
-        print(
+        debug_log(
             f"[TIMING] speckle_removal_v4: "
             f"{time.perf_counter() - t:.3f}s",
             flush=True,
         )
 
-    cv2.imwrite(
-        str(debug_dir / "02_after_speckle_v4.png"),
-        binary_image,
-    )
+    save_debug_image(f"{normalized_profile}_02_after_speckle_v4", binary_image)
 
-    if profile_config["morphology_enabled"]:
+    if stages.enabled("morphology", profile_config["morphology_enabled"]):
         binary_image = clean_binary_noise(
             binary_image,
             kernel_size=morphology_config[
@@ -1583,7 +1660,7 @@ def preprocess_image(
                 "iterations"
             ],
         )
-    if speckle_v2_config["enabled"]:
+    if stages.enabled("speckle_removal_v2", speckle_v2_config["enabled"]):
         binary_image = remove_isolated_speckles_v2(
             binary_image,
             min_area=speckle_v2_config[
@@ -1603,7 +1680,7 @@ def preprocess_image(
             ],
         )
 
-    if speckle_v3_config["enabled"]:
+    if stages.enabled("speckle_removal_v3", speckle_v3_config["enabled"]):
         binary_image = remove_isolated_speckles_v3(
             binary_image,
             min_area=speckle_v3_config[
@@ -1623,7 +1700,7 @@ def preprocess_image(
             ],
         )
 
-    if profile_config["speckle_removal_enabled"]:
+    if stages.enabled("speckle_removal", profile_config["speckle_removal_enabled"]):
         binary_image = remove_isolated_speckles(
             binary_image,
             min_area=speckle_config[
@@ -1640,24 +1717,10 @@ def preprocess_image(
             ],
         )
 
-    debug_dir = Path(
-            "data/processed/debug"
-        )
 
-    debug_dir.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
+    save_debug_image(f"{normalized_profile}_03_final_output", binary_image)
 
-    cv2.imwrite(
-            str(
-                debug_dir
-                / "03_final_output.png"
-            ),
-            binary_image,
-        )
-
-    print(
+    debug_log(
         f"[TIMING] TOTAL preprocess_image: "
         f"{time.perf_counter() - total_start:.3f}s",
         flush=True,

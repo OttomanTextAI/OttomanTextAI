@@ -1,0 +1,322 @@
+"""
+Deterministic synthetic document images for image-enhancement tests.
+
+Every image is drawn from a fixed seed with NumPy and OpenCV drawing
+primitives (lines, circles, ellipses, rectangles), so no local data file is
+needed. The "words" imitate Arabic-script printed text: a baseline stroke,
+vertical teeth, small loops and dots/harakat above and below the line.
+
+Two kinds of fixture:
+  documents()  page-like images used for golden-output regression tests
+  probes       images with ground-truth masks used to measure known quality
+               issues (dot loss, thick-stroke hollowing, thin-line loss,
+               deskew cropping)
+
+The drawing code must not change once golden outputs are recorded: a
+change here changes the inputs, not the pipeline. FIXTURE_VERSION is
+stored with the golden files and checked by the tests.
+"""
+
+from __future__ import annotations
+
+import math
+
+import cv2
+import numpy as np
+
+FIXTURE_VERSION = 1
+
+PAGE_SIZE = (480, 640)  # height, width (below 1000 px: upscaling profiles upscale)
+
+
+# ---------------------------------------------------------------------------
+# drawing helpers
+# ---------------------------------------------------------------------------
+
+def _paper(shape, level, rng, texture=0.0):
+    height, width = shape
+    paper = np.full((height, width), float(level), np.float32)
+    if texture:
+        small = rng.normal(0.0, 1.0, (max(2, height // 24), max(2, width // 24))).astype(np.float32)
+        field = cv2.resize(small, (width, height), interpolation=cv2.INTER_CUBIC)
+        paper += texture * field
+    return paper
+
+
+def _word(canvas, x, y, width, ink, rng, stroke=3, masks=None, dot_radius=None):
+    """Draw one RTL-looking word ending at x (right edge), baseline y."""
+    left = x - width
+    cv2.line(canvas, (left, y), (x, y), ink, stroke)
+    position = x - int(rng.integers(4, 9))
+    while position > left + 4:
+        kind = int(rng.integers(0, 4))
+        if kind == 0:   # tooth
+            height = int(rng.integers(6, 12))
+            cv2.line(canvas, (position, y), (position, y - height), ink, stroke)
+        elif kind == 1:  # tall letter (alef / lam)
+            height = int(rng.integers(16, 24))
+            cv2.line(canvas, (position, y), (position, y - height), ink, stroke)
+        elif kind == 2:  # loop (mim / waw)
+            cv2.circle(canvas, (position, y - 5), 4, ink, max(1, stroke - 1))
+        else:            # descender
+            cv2.ellipse(canvas, (position - 4, y + 4), (6, 6), 0, 0, 180, ink, max(1, stroke - 1))
+        if rng.random() < 0.45:  # dot / haraka above or below
+            radius = dot_radius if dot_radius is not None else float(rng.choice([1.5, 2.0, 2.5]))
+            above = rng.random() < 0.7
+            cy = y - int(rng.integers(26, 31)) if above else y + int(rng.integers(12, 16))
+            cx = position + int(rng.integers(-2, 3))
+            cv2.circle(canvas, (cx, cy), int(round(radius)), ink, -1)
+            if masks is not None:
+                masks["dots"].append((cx, cy, radius))
+        position -= int(rng.integers(7, 13))
+
+
+def _text_block(canvas, rng, ink, top=60, bottom=None, left=40, right=None, line_gap=44,
+                stroke=3, masks=None, dot_radius=None):
+    height, width = canvas.shape[:2]
+    bottom = height - 50 if bottom is None else bottom
+    right = width - 40 if right is None else right
+    y = top
+    while y < bottom:
+        x = right
+        while x > left + 30:
+            word_width = int(rng.integers(30, 80))
+            if x - word_width < left:
+                break
+            _word(canvas, x, y, word_width, ink, rng, stroke=stroke, masks=masks, dot_radius=dot_radius)
+            x -= word_width + int(rng.integers(10, 18))
+        y += line_gap
+
+
+def _rotate(image, angle, fill):
+    """
+    Rotate about the centre with bilinear interpolation, in NumPy only.
+
+    cv2.warpAffine gives slightly different pixels across OpenCV versions;
+    fixture inputs must be identical everywhere, so rotation is done here.
+    Positive angles turn counter-clockwise (as cv2.getRotationMatrix2D).
+    """
+    height, width = image.shape[:2]
+    theta = math.radians(angle)
+    cos, sin = math.cos(theta), math.sin(theta)
+    cx, cy = (width - 1) / 2.0, (height - 1) / 2.0
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float64)
+    # inverse mapping: output pixel -> source position
+    sx = cos * (xs - cx) - sin * (ys - cy) + cx
+    sy = sin * (xs - cx) + cos * (ys - cy) + cy
+    x0, y0 = np.floor(sx).astype(np.int64), np.floor(sy).astype(np.int64)
+    fx, fy = sx - x0, sy - y0
+    source = image.astype(np.float64)
+    if source.ndim == 2:
+        source = source[:, :, None]
+    out = np.zeros((height, width, source.shape[2]), np.float64)
+    for dy, wy in ((0, 1 - fy), (1, fy)):
+        for dx, wx in ((0, 1 - fx), (1, fx)):
+            px, py = x0 + dx, y0 + dy
+            inside = (px >= 0) & (px < width) & (py >= 0) & (py < height)
+            values = np.where(inside[:, :, None], source[np.clip(py, 0, height - 1), np.clip(px, 0, width - 1)],
+                              float(fill))
+            out += (wx * wy)[:, :, None] * values
+    out = np.clip(np.rint(out), 0, 255).astype(np.uint8)
+    return out[:, :, 0] if image.ndim == 2 else out
+
+
+def _to_bgr(gray, tint=(1.0, 1.0, 1.0)):
+    gray = np.clip(gray, 0, 255).astype(np.float32)
+    bgr = np.stack([gray * tint[0], gray * tint[1], gray * tint[2]], axis=2)
+    return np.clip(np.rint(bgr), 0, 255).astype(np.uint8)
+
+
+def _finish(gray, rng, noise=0.0, tint=(1.0, 1.0, 1.0)):
+    if noise:
+        gray = gray + rng.normal(0.0, noise, gray.shape).astype(np.float32)
+    return _to_bgr(gray, tint)
+
+
+# ---------------------------------------------------------------------------
+# page fixtures (golden outputs)
+# ---------------------------------------------------------------------------
+
+def printed_clean():
+    rng = np.random.default_rng(101)
+    page = _paper(PAGE_SIZE, 238, rng, texture=2.0)
+    _text_block(page, rng, ink=25.0)
+    return _finish(page, rng, noise=3.0)
+
+
+def printed_degraded():
+    rng = np.random.default_rng(202)
+    page = _paper(PAGE_SIZE, 215, rng, texture=6.0)
+    _text_block(page, rng, ink=70.0)
+    height, width = PAGE_SIZE
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+    page -= 35.0 * (xs / width) * (ys / height)                          # uneven illumination
+    for cx, cy, radius in ((180, 150, 45), (470, 330, 60)):              # stains
+        page -= 30.0 * np.exp(-(((xs - cx) ** 2 + (ys - cy) ** 2) / (2.0 * radius ** 2)))
+    cv2.line(page, (width // 2, 0), (width // 2, height - 1), 150.0, 2)  # fold line
+    return _finish(page, rng, noise=7.0)
+
+
+def faint():
+    rng = np.random.default_rng(303)
+    page = _paper(PAGE_SIZE, 205, rng, texture=3.0)
+    _text_block(page, rng, ink=150.0, stroke=2)
+    return _finish(page, rng, noise=4.0)
+
+
+def manuscript():
+    rng = np.random.default_rng(404)
+    page = _paper(PAGE_SIZE, 222, rng, texture=8.0)
+    height, width = PAGE_SIZE
+    y = 70
+    while y < height - 50:
+        x = width - 50
+        while x > 90:
+            length = int(rng.integers(40, 110))
+            thickness = int(rng.integers(3, 7))
+            cv2.ellipse(page, (x - length // 2, y), (length // 2, int(rng.integers(6, 14))), 0,
+                        180, 360, 60.0, thickness)
+            for _ in range(int(rng.integers(1, 4))):
+                cx = x - int(rng.integers(5, max(6, length - 5)))
+                cv2.line(page, (cx, y), (cx + int(rng.integers(-6, 7)), y - int(rng.integers(12, 26))),
+                         60.0, thickness)
+            if rng.random() < 0.5:
+                cv2.circle(page, (x - length // 3, y - 28), 3, 60.0, -1)
+            x -= length + int(rng.integers(14, 24))
+        y += 52
+    return _finish(page, rng, noise=5.0, tint=(0.82, 0.93, 1.0))  # yellowish paper (BGR)
+
+
+def skewed():
+    return _rotate(printed_clean(), 4.0, fill=238)
+
+
+DOCUMENTS = {
+    "printed_clean": printed_clean,
+    "printed_degraded": printed_degraded,
+    "faint": faint,
+    "manuscript": manuscript,
+    "skewed": skewed,
+}
+
+
+def documents():
+    return {name: build() for name, build in DOCUMENTS.items()}
+
+
+# ---------------------------------------------------------------------------
+# probe fixtures (ground truth for quality measurements)
+# ---------------------------------------------------------------------------
+
+def dot_probe(radius, ink=30.0, background=236.0, seed=11):
+    """Text lines whose dots all have the given radius; masks['dots'] lists them."""
+    rng = np.random.default_rng(seed)
+    page = _paper(PAGE_SIZE, background, rng, texture=1.5)
+    masks = {"dots": []}
+    _text_block(page, rng, ink=ink, masks=masks, dot_radius=radius)
+    return _finish(page, rng, noise=2.0), masks
+
+
+def thick_stroke_probe(widths=(4, 8, 16, 24, 40), ink=30.0, background=236.0, seed=12):
+    """
+    Short filled strokes of different widths plus some text.
+
+    Strokes are at most 100 px long, well below the long-line limits of the
+    fold/line removers (18 % of the width), so only stroke width matters.
+    """
+    rng = np.random.default_rng(seed)
+    page = _paper(PAGE_SIZE, background, rng, texture=1.5)
+    _text_block(page, rng, ink=ink, top=330, bottom=440)
+    bars = []
+    x = 40
+    for width in widths:
+        length = min(100, max(40, 3 * width))
+        y0 = 60
+        page[y0:y0 + width, x:x + length] = ink
+        bars.append((x, y0, x + length, y0 + width))
+        x += length + 30
+    return _finish(page, rng, noise=2.0), {"bars": bars}
+
+
+def thin_line_probe(ink_levels=(30.0, 110.0, 160.0), thicknesses=(1, 2), background=236.0, seed=13):
+    """Short thin lines (hairlines, as in fine pen strokes) next to normal text."""
+    rng = np.random.default_rng(seed)
+    page = _paper(PAGE_SIZE, background, rng, texture=1.5)
+    _text_block(page, rng, ink=30.0, top=330, bottom=440)
+    lines = []
+    y = 40
+    for ink in ink_levels:
+        for thickness in thicknesses:
+            x0, x1 = 140, 200   # 60 px: far below the long-line limits
+            page[y:y + thickness, x0:x1] = ink
+            lines.append({"box": (x0, y, x1, y + thickness), "ink": ink, "thickness": thickness})
+            y += 30
+    return _finish(page, rng, noise=1.5), {"lines": lines}
+
+
+def skew_probe(angle, background=238.0, seed=14):
+    """
+    A tightly cropped photo of a skewed page: text runs into the image corners.
+
+    A taller page (text block with left/right margins) is rotated by angle
+    degrees and centre-cropped to PAGE_SIZE, so the crop holds skewed text
+    up to its top and bottom corners. Rotating it back on a canvas of the
+    same size cannot keep the corner text.
+    """
+    rng = np.random.default_rng(seed)
+    height, width = PAGE_SIZE
+    big = (int(height * 1.5), width)
+    page = _paper(big, background, rng, texture=1.0)
+    _text_block(page, rng, ink=25.0, top=30, bottom=big[0] - 20, left=50, right=width - 50, line_gap=44)
+    rotated = _rotate(_finish(page, rng, noise=2.0), angle, fill=background)
+    top = (big[0] - height) // 2
+    return rotated[top:top + height]
+
+
+def text_mask(seed, stroke=3, dot_radius=None):
+    """Ground-truth text layer (True = ink) and the dot list, drawn on PAGE_SIZE."""
+    rng = np.random.default_rng(seed)
+    layer = np.zeros(PAGE_SIZE, np.float32)
+    masks = {"dots": []}
+    _text_block(layer, rng, ink=1.0, stroke=stroke, masks=masks, dot_radius=dot_radius)
+    return layer > 0.5, masks
+
+
+def compose(mask, ink, background, seed, texture=0.0, noise=0.0, illumination=0.0, stains=()):
+    """Page from a ground-truth mask with the given degradations."""
+    rng = np.random.default_rng(seed)
+    page = _paper(mask.shape, background, rng, texture=texture)
+    page[mask] = ink
+    height, width = mask.shape
+    if illumination or stains:
+        ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+        page -= illumination * (xs / width) * (ys / height)
+        for cx, cy, radius, depth in stains:
+            page -= depth * np.exp(-(((xs - cx) ** 2 + (ys - cy) ** 2) / (2.0 * radius ** 2)))
+    return _finish(page, rng, noise=noise)
+
+
+AUTO_PROBES = {
+    # name: (stroke, compose kwargs)
+    "clean": (3, dict(ink=25.0, background=238.0, texture=2.0, noise=3.0)),
+    "low_contrast": (3, dict(ink=150.0, background=205.0, texture=3.0, noise=4.0)),
+    "degraded": (3, dict(ink=70.0, background=215.0, texture=6.0, noise=7.0, illumination=35.0,
+                         stains=((180, 150, 45, 30.0), (470, 330, 60, 30.0)))),
+    "thin_strokes": (1, dict(ink=60.0, background=225.0, texture=2.0, noise=3.0)),
+    # strong shading across the page (photo with a shadow): one global
+    # threshold cannot separate ink from paper on both sides
+    "shadow": (3, dict(ink=40.0, background=225.0, texture=2.0, noise=3.0, illumination=150.0)),
+}
+
+
+def auto_probe(name, seed=21):
+    """(image, ground-truth mask) for auto-profile experiments."""
+    stroke, kwargs = AUTO_PROBES[name]
+    mask, _ = text_mask(seed, stroke=stroke)
+    return compose(mask, seed=seed + 1, **kwargs), mask
+
+
+def ink_mask(image, threshold=128):
+    """Dark pixels of a (BGR or grey) image or of a binary output."""
+    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return gray < threshold
