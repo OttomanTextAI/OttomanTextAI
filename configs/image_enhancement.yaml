@@ -9,6 +9,15 @@ enhancement:
 
   background_normalization:
     kernel_size: 31
+    # Alternatives for evaluation only (background_estimation.py). The
+    # production default stays the Gaussian blur with the fixed kernel above
+    # until real documents and CER are evaluated.
+    method: gaussian            # gaussian | morph_close | median
+    adaptive_kernel: false      # true: kernel from image size and stroke width
+    resolution_ratio: 0.05      # adaptive: kernel >= this share of the short side
+    stroke_width_factor: 3.0    # adaptive: kernel >= factor * widest stroke
+    max_kernel_ratio: 0.5       # adaptive: kernel <= this share of the short side
+    working_max_kernel: 31      # larger kernels run on a downscaled copy
 
   stain_suppression:
     kernel_size: 31
@@ -109,6 +118,18 @@ pipeline:
   speckle_removal_v4:
     max_speckle_area: 20
     text_protection_margin: 3
+    # area: fixed area + protection margin (v4, production default).
+    # contextual: stroke width, line geometry, shape, ink density and
+    # nearby text decide (contextual_speckle.py); for evaluation only.
+    method: area
+    reference_stroke_width: 4.0   # contextual: area limits scale with (stroke / this)^2
+    min_component_area: 3         # contextual: smaller components are noise
+    neighbourhood_width: 0.6      # contextual: text search window, in line heights
+    neighbourhood_height: 1.1
+    line_band_margin: 0.5         # contextual: widening of text rows, in line heights
+    min_fill_ratio: 0.3           # contextual: shape of dots / harakat
+    max_aspect_ratio: 4.0
+    min_relative_darkness: 0.65   # contextual: 0 = local paper, 1 = local text ink
 
 deskew:
   minimum_text_line_count: 2

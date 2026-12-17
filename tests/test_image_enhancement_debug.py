@@ -6,8 +6,12 @@ Debug safety of the image-enhancement pipeline.
 - Debug output is produced only when explicitly enabled, into a new folder
   per run, so concurrent runs never share or overwrite files.
 - Diagnostic log lines contain no pixel data.
+- Performance logs are a separate switch: they print stage timings without
+  writing any image, and contain only stage names, numbers, the profile
+  and the image size.
 """
 
+import re
 import threading
 from pathlib import Path
 
@@ -40,6 +44,7 @@ def no_disk_writes(monkeypatch, tmp_path):
     monkeypatch.setattr(debug.DebugRun, "save", forbidden_save)
     monkeypatch.delenv(debug.ENV_ENABLE, raising=False)
     monkeypatch.delenv(debug.ENV_DIR, raising=False)
+    monkeypatch.delenv(debug.ENV_PERF, raising=False)
     monkeypatch.chdir(tmp_path)
     return calls
 
@@ -164,3 +169,69 @@ def test_run_is_not_visible_to_other_threads(tmp_path):
         assert debug.current_run() is not None
     assert seen == [None]
     assert debug.current_run() is None
+
+
+# --- performance logs, separate from debug images ------------------------------------
+
+PERF_LINE = re.compile(
+    r"\[image-enhancement\] timing stage=[a-z0-9_]+ seconds=\d+\.\d{3}"
+    r"( [a-z_]+=([a-z0-9_-]+|\d+(\.\d+)?))*"
+)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_performance_log_prints_timings_without_writing_images(no_disk_writes, monkeypatch, tmp_path,
+                                                                capsys, mode):
+    monkeypatch.setenv(debug.ENV_PERF, "1")
+    preprocess_image(fixtures.printed_degraded(), profile=mode)
+    assert no_disk_writes == [] and list(tmp_path.rglob("*")) == []
+    lines = capsys.readouterr().out.splitlines()
+    assert lines, "performance log enabled but nothing printed"
+    for line in lines:
+        assert PERF_LINE.fullmatch(line), line
+    totals = [line for line in lines if "stage=preprocess_image " in line]
+    assert totals and totals[-1].endswith(f"profile={mode} width=640 height=480")
+
+
+def test_performance_log_is_off_by_default_and_does_not_enable_debug_images(no_disk_writes, monkeypatch,
+                                                                             capsys):
+    assert debug.perf_enabled() is False
+    monkeypatch.setenv(debug.ENV_PERF, "1")
+    assert debug.perf_enabled() is True
+    assert debug.enabled_by_environment() is False
+    with debug.debug_run() as run:
+        assert run is None
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "off", "timings"])
+def test_only_explicit_true_values_enable_performance_logs(monkeypatch, value):
+    monkeypatch.setenv(debug.ENV_PERF, value)
+    assert debug.perf_enabled() is False
+
+
+def test_debug_images_do_not_require_performance_logs(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv(debug.ENV_PERF, raising=False)
+    with debug.debug_run(enabled=True, base_dir=tmp_path) as run:
+        preprocess_image(fixtures.printed_clean(), profile="printed")
+    assert run.written                      # images written ...
+    assert "timing stage=" in capsys.readouterr().out   # ... and timings part of the debug output
+
+
+def test_performance_lines_cannot_carry_free_text():
+    line = debug.format_perf_line(
+        "stage with spaces", 0.1234,
+        profile="printed", note="secret document text", path="C:/Users/someone/file.png",
+        pixels=np.zeros((2, 2)), width=np.int64(640), ratio=0.5, **{"bad key": 1},
+    )
+    assert line == ("[image-enhancement] timing stage=? seconds=0.123 profile=printed note=? path=? "
+                    "pixels=? width=640 ratio=0.500")
+
+
+def test_performance_logging_switch_in_code(monkeypatch, capsys):
+    monkeypatch.delenv(debug.ENV_PERF, raising=False)
+    with debug.perf_logging(True):
+        debug.perf_log("base_threshold", 0.01)
+    with debug.perf_logging(False):
+        debug.perf_log("base_threshold", 0.01)
+    assert capsys.readouterr().out.splitlines() == ["[image-enhancement] timing stage=base_threshold seconds=0.010"]
+

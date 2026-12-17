@@ -41,7 +41,22 @@ DEFAULT_PIPELINE_PARAMETERS: dict[str, dict[str, Any]] = {
         "protection_dilation": 0,
     },
     "text_restoration": {"darkness_percentile": 40.0},
-    "speckle_removal_v4": {"max_speckle_area": 20, "text_protection_margin": 3},
+    "speckle_removal_v4": {
+        "max_speckle_area": 20,
+        "text_protection_margin": 3,
+        # "area": v4, fixed area and protection margin (default).
+        # "contextual": stroke width, line geometry, shape, ink density and
+        # nearby text decide (contextual_speckle.py). Evaluation only.
+        "method": "area",
+        "reference_stroke_width": 4.0,
+        "min_component_area": 3,
+        "neighbourhood_width": 0.6,
+        "neighbourhood_height": 1.1,
+        "line_band_margin": 0.5,
+        "min_fill_ratio": 0.3,
+        "max_aspect_ratio": 4.0,
+        "min_relative_darkness": 0.65,
+    },
 }
 
 
@@ -106,6 +121,27 @@ def _int_pair(name, value):
         _positive_int(name, item)
 
 
+def _bool(name, value):
+    _check(isinstance(value, bool), TypeError, f"{name} must be true or false.")
+
+
+def _unit_interval(name, value):
+    _check(_is_number(value), TypeError, f"{name} must be numeric.")
+    _check(0 <= value <= 1, ValueError, f"{name} must be in [0, 1].")
+
+
+def _at_least_one(name, value):
+    _check(_is_number(value), TypeError, f"{name} must be numeric.")
+    _check(value >= 1, ValueError, f"{name} must be at least 1.")
+
+
+def _choice(*options):
+    def validate(name, value):
+        _check(isinstance(value, str), TypeError, f"{name} must be a string.")
+        _check(value in options, ValueError, f"{name} must be one of {list(options)}.")
+    return validate
+
+
 def _threshold_method(name, value):
     _check(isinstance(value, str), TypeError, f"{name} must be a string.")
     _check(value.strip().lower() in {"otsu", "adaptive"}, ValueError,
@@ -136,7 +172,15 @@ STAGES: dict[str, dict[str, Validator]] = {
         "sigma_color": _positive_number,
         "sigma_space": _positive_number,
     },
-    "background_normalization": {"kernel_size": _positive_int},
+    "background_normalization": {
+        "kernel_size": _positive_int,
+        "method": _choice("gaussian", "morph_close", "median"),
+        "adaptive_kernel": _bool,
+        "resolution_ratio": _positive_number,
+        "stroke_width_factor": _positive_number,
+        "max_kernel_ratio": _ratio,
+        "working_max_kernel": _positive_int,
+    },
     "bleed_through": {
         "background_kernel_size": _positive_int,
         "min_contrast": _non_negative_number,
@@ -160,7 +204,19 @@ STAGES: dict[str, dict[str, Validator]] = {
         "protection_dilation": _non_negative_int,
     },
     "text_restoration": {"darkness_percentile": _percentile},
-    "speckle_removal_v4": {"max_speckle_area": _positive_int, "text_protection_margin": _non_negative_int},
+    "speckle_removal_v4": {
+        "max_speckle_area": _positive_int,
+        "text_protection_margin": _non_negative_int,
+        "method": _choice("area", "contextual"),
+        "reference_stroke_width": _positive_number,
+        "min_component_area": _positive_int,
+        "neighbourhood_width": _positive_number,
+        "neighbourhood_height": _positive_number,
+        "line_band_margin": _non_negative_number,
+        "min_fill_ratio": _ratio,
+        "max_aspect_ratio": _at_least_one,
+        "min_relative_darkness": _unit_interval,
+    },
     "morphology": {"kernel_size": _positive_int, "iterations": _positive_int},
     "speckle_removal": {
         "min_area": _positive_int,
@@ -218,6 +274,11 @@ def _validate_section(data: Any, schema: dict[str, dict[str, Validator]], where:
 
 def validate_stage_overrides(stage_overrides: Any) -> dict[str, dict[str, Any]]:
     return _validate_section(stage_overrides, STAGES, "stage_overrides", allow_enabled=True)
+
+
+def validate_stage_parameters(stage: str, values: dict[str, Any]) -> dict[str, Any]:
+    """Validate the merged parameters of one stage (e.g. from the YAML enhancement section)."""
+    return _validate_section({stage: values}, STAGES, "configuration", allow_enabled=True)[stage]
 
 
 def load_pipeline_parameters(config: dict[str, Any]) -> dict[str, dict[str, Any]]:

@@ -320,3 +320,101 @@ def ink_mask(image, threshold=128):
     """Dark pixels of a (BGR or grey) image or of a binary output."""
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     return gray < threshold
+
+
+# ---------------------------------------------------------------------------
+# probes for comparing algorithm alternatives (stage 2)
+#
+# Added after the golden recording; they are not golden inputs. Size,
+# stroke width, contrast and noise are parameters, so the same page can be
+# measured at several resolutions and degradation levels.
+# ---------------------------------------------------------------------------
+
+def _scaled_mask(mask, scale):
+    if scale == 1:
+        return mask
+    height, width = mask.shape
+    size = (int(round(width * scale)), int(round(height * scale)))
+    return cv2.resize(mask.astype(np.float32), size, interpolation=cv2.INTER_LINEAR) > 0.5
+
+
+def speckle_probe(dot_radius=2.0, stroke=3, ink=30.0, background=236.0, noise_count=160,
+                  noise_sigma=2.0, scale=1.0, illumination=0.0, seed=31):
+    """
+    Text with dots/harakat plus small noise specks at known positions.
+
+    Specks keep at least 4 px (scaled) away from text. Each speck is
+    recorded with its radius, ink level class ("dark": like text, "mid":
+    halfway to paper) and whether it is "near" text (within 30 px, scaled:
+    between words or lines) or "far" (margins). Returns
+    (image, {"text": mask, "dots": [...], "noise": [...]}).
+    """
+    rng = np.random.default_rng(seed)
+    base_mask, masks = text_mask(seed, stroke=stroke, dot_radius=dot_radius)
+    mask = _scaled_mask(base_mask, scale)
+    dots = [(int(round(cx * scale)), int(round(cy * scale)), r * scale) for cx, cy, r in masks["dots"]]
+    height, width = mask.shape
+
+    page = _paper(mask.shape, background, rng, texture=1.5)
+    page[mask] = ink
+    distance = cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 3)
+    noise = []
+    attempts = 0
+    while len(noise) < noise_count and attempts < noise_count * 50:
+        attempts += 1
+        cx, cy = int(rng.integers(3, width - 3)), int(rng.integers(3, height - 3))
+        radius = float(rng.choice([0.5, 1.0, 1.5])) * scale
+        if distance[cy, cx] < 4 * scale + radius + 1:
+            continue
+        if any(abs(cx - x) < 6 * scale and abs(cy - y) < 6 * scale for x, y, *_ in noise):
+            continue
+        level = "dark" if rng.random() < 0.5 else "mid"
+        value = ink if level == "dark" else ink + 0.45 * (background - ink)
+        if radius < 1:
+            page[cy, cx] = value
+        else:
+            cv2.circle(page, (cx, cy), int(round(radius)), value, -1)
+        noise.append((cx, cy, radius, level, "near" if distance[cy, cx] <= 30 * scale else "far"))
+
+    if illumination:
+        ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+        page -= illumination * (xs / width) * (ys / height)
+    image = _finish(page, rng, noise=noise_sigma)
+    return image, {"text": mask, "dots": dots, "noise": noise}
+
+
+def illumination_probe(illumination=80.0, stroke=3, ink=40.0, background=225.0, noise_sigma=3.0,
+                       scale=1.0, stains=True, bars=True, seed=41):
+    """
+    Text under uneven illumination and stains, with thick strokes.
+
+    Returns (image, {"text": ink mask, "paper": paper mask,
+    "bars": [(x0, y0, x1, y1), ...]}) for background-normalization tests:
+    flat paper after normalization, kept ink, filled thick strokes.
+    """
+    rng = np.random.default_rng(seed)
+    base_mask, _ = text_mask(seed, stroke=stroke)
+    base_mask = base_mask.copy()
+    bar_boxes = []
+    if bars:
+        base_mask[:150] = False      # top band: thick strokes only
+        x = 40
+        for bar_width in (8, 16, 24, 40):
+            length = min(100, max(40, 3 * bar_width))
+            base_mask[60:60 + bar_width, x:x + length] = True
+            bar_boxes.append((x, 60, x + length, 60 + bar_width))
+            x += length + 30
+    mask = _scaled_mask(base_mask, scale)
+    bar_boxes = [tuple(int(round(v * scale)) for v in box) for box in bar_boxes]
+    height, width = mask.shape
+    page = _paper(mask.shape, background, rng, texture=2.0)
+    page[mask] = ink
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+    page -= illumination * (xs / width) * (ys / height)
+    if stains:
+        for cx, cy, radius, depth in ((0.3, 0.6, 0.09, 35.0), (0.75, 0.35, 0.12, 30.0)):
+            page -= depth * np.exp(-(((xs - cx * width) ** 2 + (ys - cy * height) ** 2)
+                                     / (2.0 * (radius * width) ** 2)))
+    image = _finish(page, rng, noise=noise_sigma)
+    distance = cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 3)
+    return image, {"text": mask, "paper": distance > 3, "bars": bar_boxes}

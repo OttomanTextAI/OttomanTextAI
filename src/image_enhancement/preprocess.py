@@ -45,6 +45,13 @@ from src.image_enhancement.background import (
     suppress_stains,
 )
 
+from src.image_enhancement.background_estimation import (
+    DEFAULT_BACKGROUND_OPTIONS,
+    normalize_background_estimated,
+)
+from src.image_enhancement.contextual_speckle import (
+    remove_isolated_speckles_contextual,
+)
 from src.image_enhancement.morphology import (
     clean_binary_noise,
     remove_isolated_speckles,
@@ -78,12 +85,14 @@ from src.image_enhancement.debug import (
     current_run,
     debug_log,
     debug_run,
+    perf_log,
     save_debug_image,
 )
 
 from src.image_enhancement.pipeline_config import (
     StageSettings,
     load_pipeline_parameters,
+    validate_stage_parameters,
     validate_stage_overrides,
 )
 
@@ -847,13 +856,22 @@ def preprocess_image(
     validated_overrides = validate_stage_overrides(stage_overrides)
 
     with debug_run():
-        return _preprocess_image(
+        start = time.perf_counter()
+        result = _preprocess_image(
             image,
             threshold_method=threshold_method,
             config_path=config_path,
             profile=profile,
             stage_overrides=validated_overrides,
         )
+        perf_log(
+            "preprocess_image",
+            time.perf_counter() - start,
+            profile=profile,
+            width=int(image.shape[1]),
+            height=int(image.shape[0]),
+        )
+        return result
 
 
 def _preprocess_image(
@@ -887,7 +905,6 @@ def _preprocess_image(
         ValueError: If threshold_method is unsupported.
     """
    
-    total_start = time.perf_counter()
 
 
     config = _load_preprocessing_config(
@@ -1018,6 +1035,8 @@ def _preprocess_image(
             {},
         ),
     })
+
+    validate_stage_parameters("background_normalization", background_config)
 
     stain_config = stages.params("stain_suppression", enhancement_config[
     "stain_suppression"
@@ -1198,11 +1217,7 @@ def _preprocess_image(
             flush=True,
         )
 
-        debug_log(
-            f"[TIMING] detect_text_regions: "
-            f"{time.perf_counter() - t:.3f}s",
-            flush=True,
-        )
+        perf_log("detect_text_regions", time.perf_counter() - t)
 
 
         # -----------------------------------------
@@ -1216,11 +1231,7 @@ def _preprocess_image(
             candidate_regions,
         )
 
-        debug_log(
-            f"[TIMING] classify_text_regions: "
-            f"{time.perf_counter() - t:.3f}s",
-            flush=True,
-        )
+        perf_log("classify_text_regions", time.perf_counter() - t)
 
 
         # -----------------------------------------
@@ -1326,11 +1337,7 @@ def _preprocess_image(
                 padding=text_protection_config["mask_padding"],
             )
 
-            debug_log(
-                f"[TIMING] create_text_protection_mask: "
-                f"{time.perf_counter() - t:.3f}s",
-                flush=True,
-            )
+            perf_log("create_text_protection_mask", time.perf_counter() - t)
 
         else:
 
@@ -1391,11 +1398,7 @@ def _preprocess_image(
                 )
             )
 
-            debug_log(
-                f"[TIMING] remove_long_artifacts: "
-                f"{time.perf_counter() - t:.3f}s",
-                flush=True,
-            )
+            perf_log("remove_long_artifacts", time.perf_counter() - t)
 
 
     grayscale_image = convert_to_grayscale(
@@ -1421,18 +1424,36 @@ def _preprocess_image(
     ]):
         t = time.perf_counter()
 
-        normalized_image = normalize_background(
-            denoised_image,
-            kernel_size=background_config[
-                "kernel_size"
-            ],
-        )
+        background_method = background_config.get("method", "gaussian")
+        adaptive_background_kernel = background_config.get("adaptive_kernel", False)
 
-        debug_log(
-            f"[TIMING] normalize_background: "
-            f"{time.perf_counter() - t:.3f}s",
-            flush=True,
-        )
+        if background_method == "gaussian" and not adaptive_background_kernel:
+            normalized_image = normalize_background(
+                denoised_image,
+                kernel_size=background_config[
+                    "kernel_size"
+                ],
+            )
+        else:
+            normalized_image, background_used = normalize_background_estimated(
+                denoised_image,
+                kernel_size=background_config["kernel_size"],
+                method=background_method,
+                adaptive_kernel=adaptive_background_kernel,
+                **{
+                    key: background_config.get(key, DEFAULT_BACKGROUND_OPTIONS[key])
+                    for key in (
+                        "resolution_ratio",
+                        "stroke_width_factor",
+                        "max_kernel_ratio",
+                        "working_max_kernel",
+                    )
+                },
+            )
+            debug_log("[DEBUG] background normalization:", background_used, flush=True)
+
+        perf_log("normalize_background", time.perf_counter() - t, method=background_method,
+                 adaptive_kernel=adaptive_background_kernel)
 
     del denoised_image
     gc.collect()
@@ -1536,11 +1557,7 @@ def _preprocess_image(
             ],
         )
 
-    debug_log(
-        f"[TIMING] base_threshold: "
-        f"{time.perf_counter() - t:.3f}s",
-        flush=True,
-    )
+    perf_log("base_threshold", time.perf_counter() - t)
 
     save_debug_image(f"{normalized_profile}_00_after_threshold", binary_image)
 
@@ -1562,11 +1579,7 @@ def _preprocess_image(
             constant=faint_recovery_config["constant"],
         )
 
-        debug_log(
-            f"[TIMING] faint_text_threshold: "
-            f"{time.perf_counter() - t:.3f}s",
-            flush=True,
-        )
+        perf_log("faint_text_threshold", time.perf_counter() - t)
 
 
     save_debug_image(f"{normalized_profile}_00_after_faint_recovery", binary_image)
@@ -1590,11 +1603,7 @@ def _preprocess_image(
             protection_dilation=fold_line_config["protection_dilation"],
         )
 
-        debug_log(
-            f"[TIMING] fold_line_removal: "
-            f"{time.perf_counter() - t:.3f}s",
-            flush=True,
-        )
+        perf_log("fold_line_removal", time.perf_counter() - t)
 
 
     # -----------------------------------------
@@ -1615,11 +1624,7 @@ def _preprocess_image(
             darkness_percentile=text_restoration_config["darkness_percentile"],
         )
 
-        debug_log(
-            f"[TIMING] restore_text_regions: "
-            f"{time.perf_counter() - t:.3f}s",
-            flush=True,
-        )
+        perf_log("restore_text_regions", time.perf_counter() - t)
 
 
         save_debug_image(f"{normalized_profile}_01_before_speckle_v4", binary_image)
@@ -1635,18 +1640,26 @@ def _preprocess_image(
     ):
         t = time.perf_counter()
 
-        binary_image = remove_isolated_speckles_v4(
-            image=binary_image,
-            text_mask=text_protection_mask,
-            max_speckle_area=speckle_v4_config["max_speckle_area"],
-            text_protection_margin=speckle_v4_config["text_protection_margin"],
-        )
+        if speckle_v4_config["method"] == "contextual":
+            binary_image = remove_isolated_speckles_contextual(
+                image=binary_image,
+                text_mask=text_protection_mask,
+                intensity_image=line_cleaned_image,
+                **{
+                    key: value
+                    for key, value in speckle_v4_config.items()
+                    if key != "method"
+                },
+            )
+        else:
+            binary_image = remove_isolated_speckles_v4(
+                image=binary_image,
+                text_mask=text_protection_mask,
+                max_speckle_area=speckle_v4_config["max_speckle_area"],
+                text_protection_margin=speckle_v4_config["text_protection_margin"],
+            )
 
-        debug_log(
-            f"[TIMING] speckle_removal_v4: "
-            f"{time.perf_counter() - t:.3f}s",
-            flush=True,
-        )
+        perf_log("speckle_removal_v4", time.perf_counter() - t, method=speckle_v4_config["method"])
 
     save_debug_image(f"{normalized_profile}_02_after_speckle_v4", binary_image)
 
@@ -1720,12 +1733,6 @@ def _preprocess_image(
 
     save_debug_image(f"{normalized_profile}_03_final_output", binary_image)
 
-    debug_log(
-        f"[TIMING] TOTAL preprocess_image: "
-        f"{time.perf_counter() - total_start:.3f}s",
-        flush=True,
-    )
-      
     return binary_image
 
 

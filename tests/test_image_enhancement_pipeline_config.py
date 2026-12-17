@@ -165,6 +165,16 @@ def test_printed_degraded_stages_can_be_tested_alone(page):
     ({"text_restoration": {"darkness_percentile": 140}}, ValueError),
     ({"upscale": {"factor": -2}}, ValueError),
     ({"speckle_removal_v4": {"max_speckle_area": "20"}}, TypeError),
+    ({"speckle_removal_v4": {"method": "v5"}}, ValueError),
+    ({"speckle_removal_v4": {"method": 1}}, TypeError),
+    ({"speckle_removal_v4": {"min_relative_darkness": 1.5}}, ValueError),
+    ({"speckle_removal_v4": {"max_aspect_ratio": 0.5}}, ValueError),
+    ({"speckle_removal_v4": {"min_fill_ratio": 0}}, ValueError),
+    ({"speckle_removal_v4": {"reference_stroke_width": -1}}, ValueError),
+    ({"background_normalization": {"method": "sauvola"}}, ValueError),
+    ({"background_normalization": {"adaptive_kernel": "yes"}}, TypeError),
+    ({"background_normalization": {"max_kernel_ratio": 2}}, ValueError),
+    ({"background_normalization": {"working_max_kernel": 0}}, ValueError),
 ])
 def test_invalid_overrides_are_rejected_before_processing(overrides, error):
     with pytest.raises(error):
@@ -187,6 +197,35 @@ def test_invalid_pipeline_section_is_rejected(tmp_path, section, error):
     path = _write(tmp_path, data)
     with pytest.raises(error):
         preprocess_image(fixtures.printed_clean(), config_path=path)
+
+
+@pytest.mark.parametrize("values,error", [
+    ({"method": "blur"}, ValueError),
+    ({"adaptive_kernel": 1}, TypeError),
+    ({"stroke_width_factor": 0}, ValueError),
+])
+def test_invalid_background_options_in_the_yaml_are_rejected(tmp_path, values, error):
+    data = copy.deepcopy(CONFIG)
+    data["enhancement"]["background_normalization"].update(values)
+    path = _write(tmp_path, data)
+    with pytest.raises(error):
+        preprocess_image(fixtures.printed_degraded(), config_path=path, profile="printed-degraded")
+
+
+def test_yaml_documents_the_production_defaults_of_the_alternatives():
+    assert CONFIG["enhancement"]["background_normalization"]["method"] == "gaussian"
+    assert CONFIG["enhancement"]["background_normalization"]["adaptive_kernel"] is False
+    assert CONFIG["pipeline"]["speckle_removal_v4"]["method"] == "area"
+
+
+@pytest.mark.parametrize("key", ["method", "adaptive_kernel", "resolution_ratio", "stroke_width_factor",
+                                 "max_kernel_ratio", "working_max_kernel"])
+def test_removing_background_option_keys_keeps_the_default_output(tmp_path, page, default_outputs, key):
+    data = copy.deepcopy(CONFIG)
+    del data["enhancement"]["background_normalization"][key]
+    path = _write(tmp_path, data)
+    assert np.array_equal(preprocess_image(page, config_path=path, profile="printed-degraded"),
+                          default_outputs["printed-degraded"])
 
 
 def test_every_stage_is_documented_with_its_parameters():

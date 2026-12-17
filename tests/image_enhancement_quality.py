@@ -34,6 +34,13 @@ from src.image_enhancement.preprocess import (
 
 NO_GEOMETRY = {"orientation": {"enabled": False}, "perspective": {"enabled": False}, "deskew": {"enabled": False}}
 
+# Configurable alternatives (stage 2). "default" is the production pipeline.
+VARIANTS = {
+    "default": {},
+    "contextual_speckle": {"speckle_removal_v4": {"method": "contextual"}},
+    "morph_close_adaptive": {"background_normalization": {"method": "morph_close", "adaptive_kernel": True}},
+}
+
 
 def run(image, profile, stage_overrides=None):
     return preprocess_image(image, profile=profile, stage_overrides=stage_overrides)
@@ -52,10 +59,10 @@ def output_ink(output, shape):
 # --- dots and harakat -------------------------------------------------------------
 
 @lru_cache(maxsize=None)
-def dot_retention(profile, radius, seed=11):
+def dot_retention(profile, radius, seed=11, variant="default"):
     """Share of drawn dots that still have ink at their position."""
     image, truth = fixtures.dot_probe(radius, seed=seed)
-    ink = output_ink(run(image, profile, NO_GEOMETRY), image.shape)
+    ink = output_ink(run(image, profile, {**NO_GEOMETRY, **VARIANTS[variant]}), image.shape)
     kept = 0
     for cx, cy, r in truth["dots"]:
         reach = int(np.ceil(r))
@@ -67,10 +74,10 @@ def dot_retention(profile, radius, seed=11):
 # --- thick strokes ----------------------------------------------------------------
 
 @lru_cache(maxsize=None)
-def thick_stroke_fill(profile):
+def thick_stroke_fill(profile, variant="default"):
     """Ink share inside the core of each bar (bar shrunk by a quarter of its height per side)."""
     image, truth = fixtures.thick_stroke_probe()
-    ink = output_ink(run(image, profile, NO_GEOMETRY), image.shape)
+    ink = output_ink(run(image, profile, {**NO_GEOMETRY, **VARIANTS[variant]}), image.shape)
     fill = {}
     for x0, y0, x1, y1 in truth["bars"]:
         width = y1 - y0

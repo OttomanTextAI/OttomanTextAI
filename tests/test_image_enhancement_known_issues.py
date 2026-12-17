@@ -11,6 +11,13 @@ are deliberately not changed here.
 Tests without the marker are controls: they show the measurement itself
 works (the same probe passes on another profile or setting).
 
+Stage 2 added configurable alternatives for two issues (dot loss and
+printed-degraded thick-stroke hollowing). The production defaults are
+unchanged until real documents and CER are evaluated, so the issue tests
+of the default pipeline keep their markers; the same assertions on the
+alternative run here as normal regression tests ("fixed by alternative").
+Detailed comparisons are in tests/test_image_enhancement_alternatives.py.
+
 Numbers in the reasons were measured with OpenCV 5.0.0 / NumPy 2.4.6
 (scripts/image_enhancement/measure_quality.py prints the full table).
 """
@@ -29,10 +36,16 @@ def known_issue(reason):
 # --- dot / haraka loss ----------------------------------------------------------
 
 @known_issue("printed-degraded removes 30-45 % of dots with radius <= 2 px; "
-             "cause: speckle_removal_v4 (max_speckle_area 20) - without it all dots stay")
+             "cause: speckle_removal_v4 (max_speckle_area 20) - without it all dots stay. "
+             "Default unchanged; fixed by speckle_removal_v4.method=contextual (see below)")
 @pytest.mark.parametrize("radius", [1.0, 1.5, 2.0])
 def test_printed_degraded_keeps_small_dots(radius):
     assert quality.dot_retention("printed-degraded", radius) >= 0.95
+
+
+@pytest.mark.parametrize("radius", [1.0, 1.5, 2.0, 3.0])
+def test_fixed_by_alternative_contextual_speckle_keeps_small_dots(radius):
+    assert quality.dot_retention("printed-degraded", radius, variant="contextual_speckle") >= 0.95
 
 
 @pytest.mark.parametrize("profile", ["printed", "delicate"])
@@ -60,9 +73,23 @@ def test_delicate_keeps_thick_strokes_filled(width):
 
 
 @known_issue("printed-degraded hollows strokes >= 24 px wide (core fill 0.23 at 24 px); "
-             "cause: background_normalization kernel_size 31 flattens wide strokes")
+             "cause: background_normalization kernel_size 31 flattens wide strokes. "
+             "Default unchanged; fixed by method=morph_close + adaptive_kernel (see below)")
 def test_printed_degraded_keeps_thick_strokes_filled():
     assert quality.thick_stroke_fill("printed-degraded")[24] >= 0.9
+
+
+def test_fixed_by_alternative_morph_close_keeps_thick_strokes_filled():
+    fill = quality.thick_stroke_fill("printed-degraded", variant="morph_close_adaptive")
+    assert fill[16] >= 0.9 and fill[24] >= 0.9
+
+
+@known_issue("printed-degraded hollows 40 px strokes (core fill 0 by default, 0.55 with "
+             "morph_close + adaptive kernel, 0.54 with background normalization off); remaining "
+             "cause: adaptive threshold block_size 51 (thresholding not changed in this stage)")
+@pytest.mark.parametrize("variant", ["default", "morph_close_adaptive"])
+def test_printed_degraded_keeps_very_thick_strokes_filled(variant):
+    assert quality.thick_stroke_fill("printed-degraded", variant=variant)[40] >= 0.9
 
 
 @pytest.mark.parametrize("profile", ["printed", "manuscript"])

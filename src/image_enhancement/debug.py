@@ -17,9 +17,24 @@ files are created exclusively, so concurrent requests never overwrite each
 other's files. The active run is held in a context variable: every thread
 or task sees only its own run.
 
-Diagnostic log lines (timings, region counts, scores) go through
-debug_log() and are printed only for an enabled run. They contain numbers
-and region coordinates, never pixel data or document text.
+Diagnostic log lines (region counts, scores) go through debug_log() and
+are printed only for an enabled run. They contain numbers and region
+coordinates, never pixel data or document text.
+
+Performance logs are separate from debug images. Stage timings go through
+perf_log() and are printed when
+
+  - IMAGE_ENHANCEMENT_PERF_LOG=1 is set (no image is written), or
+  - a debug run is active, or
+  - perf_logging(enabled=True) is active in code.
+
+A performance line holds only a fixed stage name, the duration and, for
+the total, the profile name and the image size in pixels, e.g.
+
+  [image-enhancement] timing stage=preprocess_image seconds=0.512 profile=printed width=640 height=480
+
+Values are restricted to numbers and short identifiers, so no document
+content, file name or text can reach the log.
 """
 
 from __future__ import annotations
@@ -37,10 +52,12 @@ import numpy as np
 
 ENV_ENABLE = "IMAGE_ENHANCEMENT_DEBUG"
 ENV_DIR = "IMAGE_ENHANCEMENT_DEBUG_DIR"
+ENV_PERF = "IMAGE_ENHANCEMENT_PERF_LOG"
 DEFAULT_DIR = Path("data/processed/debug")
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
+_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")
 
 
 class DebugRun:
@@ -121,3 +138,68 @@ def debug_log(*args, **kwargs) -> None:
         return
     kwargs.setdefault("flush", True)
     print(*args, **kwargs)
+
+
+# --- performance logs ------------------------------------------------------------
+
+_perf_override: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "image_enhancement_perf_logging",
+    default=None,
+)
+
+
+def perf_enabled() -> bool:
+    """True when stage timings should be printed (see the module docstring)."""
+    override = _perf_override.get()
+    if override is not None:
+        return override or _current.get() is not None
+    if _current.get() is not None:
+        return True
+    return os.environ.get(ENV_PERF, "").strip().lower() in _TRUE_VALUES
+
+
+@contextmanager
+def perf_logging(enabled: bool = True):
+    """Switch performance logs on or off for the enclosed calls."""
+    token = _perf_override.set(bool(enabled))
+    try:
+        yield
+    finally:
+        _perf_override.reset(token)
+
+
+def _safe_value(value) -> str | None:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, np.integer)):
+        return str(int(value))
+    if isinstance(value, (float, np.floating)):
+        return f"{float(value):.3f}"
+    if isinstance(value, str) and _IDENTIFIER.fullmatch(value):
+        return value
+    return None
+
+
+def format_perf_line(stage: str, seconds: float, **fields) -> str:
+    """
+    One performance log line. Only identifiers and numbers are written;
+    any other value (free text, paths, arrays) is replaced by "?".
+    """
+    parts = [
+        "[image-enhancement] timing",
+        f"stage={stage if _IDENTIFIER.fullmatch(str(stage)) else '?'}",
+        f"seconds={float(seconds):.3f}",
+    ]
+    for key, value in fields.items():
+        if not _IDENTIFIER.fullmatch(str(key)):
+            continue
+        safe = _safe_value(value)
+        parts.append(f"{key}={safe if safe is not None else '?'}")
+    return " ".join(parts)
+
+
+def perf_log(stage: str, seconds: float, **fields) -> None:
+    """Print one stage timing when performance logs are enabled."""
+    if not perf_enabled():
+        return
+    print(format_perf_line(stage, seconds, **fields), flush=True)
