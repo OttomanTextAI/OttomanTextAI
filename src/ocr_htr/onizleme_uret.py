@@ -45,7 +45,7 @@ for name in sorted(os.listdir(src)):
                 x, y = num(ln.get("HPOS")), num(ln.get("VPOS"))
                 w, h = num(ln.get("WIDTH")), num(ln.get("HEIGHT"))
                 d.rectangle([x, y, x + w, y + h], outline=col, width=2)
-                d.text((x, max(0, y - 34)), str(n), fill=col, font=font)
+                d.text((x + 4, y + 2), str(n), fill=col, font=font)
             except (TypeError, ValueError):
                 pass
             try:
