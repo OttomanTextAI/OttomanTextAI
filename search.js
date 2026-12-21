@@ -68,11 +68,14 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && sideDrawer.classList.contains('open')) closeSideDrawer();
 });
 
+// Metin VE çift/tek tırnaklı öznitelik bağlamı için güvenli (bkz. Y1).
 function escapeHtml(text) {
-    return (text || '')
+    return (text === null || text === undefined ? '' : String(text))
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 // Sol menüdeki hesap kartı — /api/auth/me'den gelen full_name/title/
@@ -127,9 +130,9 @@ function renderResults(docs) {
         if (doc.place) metaParts.push(doc.place);
         if (doc.script_type) metaParts.push(doc.script_type);
         return `
-            <div class="search-result-row" data-doc-id="${doc.id}">
+            <div class="search-result-row" data-doc-id="${escapeHtml(doc.id)}">
                 <div class="search-result-thumb">
-                    ${doc.thumbnail_url ? `<img src="${doc.thumbnail_url}" alt="">` : '📄'}
+                    ${doc.thumbnail_url ? `<img src="${escapeHtml(doc.thumbnail_url)}" alt="">` : '📄'}
                 </div>
                 <div class="search-result-body">
                     <div class="search-result-title-row">
