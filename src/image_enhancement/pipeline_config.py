@@ -101,6 +101,7 @@ DEFAULT_PIPELINE_PARAMETERS: dict[str, dict[str, Any]] = {
     # height and stroke width (threshold_local.py). Evaluation only.
     "local_threshold": {
         "method": "none",
+        "ink_margin": 24.0,
         "window": 51,
         "adaptive_window": True,
         "min_window": 15,
@@ -240,7 +241,8 @@ STAGES: dict[str, dict[str, Validator]] = {
         "refine": _bool,
     },
     "local_threshold": {
-        "method": _choice("none", "gaussian", "sauvola", "wolf", "hysteresis", "hybrid"),
+        "method": _choice("none", "gaussian", "sauvola", "wolf", "hysteresis", "hybrid", "multi", "trust"),
+        "ink_margin": _bounded(_number, 8, 96),
         "window": _odd_block_size,
         "adaptive_window": _bool,
         "min_window": _odd_block_size,

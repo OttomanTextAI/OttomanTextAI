@@ -1,4 +1,6 @@
 """Local dark-stroke evidence on uint8 gray. No segmentation or annotation input."""
+from functools import lru_cache
+
 import cv2
 import numpy as np
 
@@ -11,15 +13,19 @@ def _unit(x):
     return np.clip(x, 0, 1)
 
 
+@lru_cache(maxsize=20)
+def _ellipse(r):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*r+1,)*2)
+
+
 def evidence(x, radius, guard):
     """Complementary narrow and broad black hats, ridge support and sharpness."""
     def hat(r):
-        size = (2*r+1,)*2
-        return cv2.morphologyEx(x, cv2.MORPH_BLACKHAT,
-                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, size))
+        return cv2.morphologyEx(x, cv2.MORPH_BLACKHAT, _ellipse(r)).astype(np.float32, copy=False)
 
     narrow = hat(radius)
     depth = np.maximum(narrow, hat(2*radius))
+    x = x.astype(np.float32, copy=False)
     # Opposite neighbours support a line. Compact dots have 2D support.
     support = np.zeros_like(x)
     for kernel in (np.ones((1, 3), np.uint8), np.ones((3, 1), np.uint8),
@@ -41,13 +47,14 @@ def _source_support(source, radius):
     """Raw evidence before smoothing. Reject texture and soft reverse-side ink."""
     if source.ndim == 3:
         raw = cv2.cvtColor(source, cv2.COLOR_BGR2GRAY)
-        chroma = source.max(axis=2)-source.min(axis=2)
+        b, g, r = cv2.split(source)
+        chroma = cv2.max(cv2.max(b, g), r)-cv2.min(cv2.min(b, g), r)
+        del b, g, r
         colour = _unit((cv2.absdiff(chroma, cv2.blur(chroma, (15, 15))).astype(np.float32)-8)/24)
     else:
         raw, colour = source, 0
     values = raw.astype(np.float32)
-    size = (4*radius+1,)*2
-    d = cv2.morphologyEx(values, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, size))
+    d = cv2.morphologyEx(raw, cv2.MORPH_BLACKHAT, _ellipse(2*radius)).astype(np.float32)
     sharp = cv2.dilate(gradient_magnitude(values), np.ones((2*radius+1,)*2, np.uint8))
     rough = cv2.blur(cv2.absdiff(raw, cv2.medianBlur(raw, 3)).astype(np.float32), (15, 15))
     # A steep one-pixel transition somewhere along the stroke boundary
@@ -83,16 +90,26 @@ def recover(gray, *, gain=1.3, guard=True, confidence_map=False, source=None):
     output = np.empty_like(gray)
     weights = np.empty_like(gray) if confidence_map else None
     pad = 5*radius+4
-    for y in range(0, len(gray), 96):
+    rows = min(384, max(96, 600000 // gray.shape[1]))
+    for y in range(0, len(gray), rows):
         start = max(0, y-pad)
-        x = gray[start:y+96+pad].astype(np.float32)
-        depth, confidence = evidence(x, radius, guard)
+        end = y+rows+pad
+        band = slice(y-start, y-start+rows)
+        x = gray[start:end]
         if guard:
             original = gray if source is None else source
-            confidence *= _source_support(original[start:y+96+pad], radius)
-        band = slice(y-start, y-start+96)
+            support = _source_support(original[start:end], radius)[band]
+            if not support.any():
+                output[y:y+rows] = x[band]
+                if weights is not None:
+                    weights[y:y+rows] = 0
+                continue
+        depth, confidence = evidence(x, radius, guard)
+        if guard:
+            confidence[band] *= support
         change = np.minimum(gain*confidence[band]*depth[band], 76)
-        output[y:y+96] = np.rint(x[band]-np.minimum(change, np.maximum(x[band]-1, 0))).astype(np.uint8)
+        values = x[band].astype(np.float32)
+        output[y:y+rows] = np.rint(values-np.minimum(change, np.maximum(values-1, 0)))
         if weights is not None:
-            weights[y:y+96] = np.rint(255*confidence[band])
+            weights[y:y+rows] = np.rint(255*confidence[band])
     return output, weights

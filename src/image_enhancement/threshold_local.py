@@ -39,7 +39,7 @@ import numpy as np
 
 from src.image_enhancement.utils import is_grayscale, validate_image
 
-LOCAL_METHODS = ("gaussian", "sauvola", "wolf", "hysteresis", "hybrid")
+LOCAL_METHODS = ("gaussian", "sauvola", "wolf", "hysteresis", "hybrid", "multi", "trust")
 
 DEFAULT_LOCAL_THRESHOLD = {
     "method": "none",
@@ -155,6 +155,8 @@ def apply_local_threshold(
     hysteresis_strong_k: float = 0.3,
     hysteresis_weak_k: float = 0.05,
     hysteresis_contrast: float = 0.0,
+    ink_margin: float = 24.,
+    confidence: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """
     Binarize a grey image (text 0, paper 255) with a local method.
@@ -168,6 +170,13 @@ def apply_local_threshold(
     if method not in LOCAL_METHODS:
         raise ValueError(f"method must be one of {list(LOCAL_METHODS)}.")
     gray = image.squeeze(axis=2) if image.ndim == 3 else image
+    if method in ("multi", "trust"):
+        from .ink_threshold import binarize
+        if method == "trust" and confidence is None:
+            raise ValueError("trust requires a registered confidence map")
+        result, sizes, _ = binarize(gray, margin=ink_margin,
+                                     confidence=confidence if method == "trust" else None)
+        return result, dict(small=sizes[0], medium=sizes[1], large=sizes[2], margin=ink_margin)
     if window <= 1 or window % 2 == 0:
         raise ValueError("window must be an odd integer greater than one.")
     if method == "hysteresis" and hysteresis_weak_k > hysteresis_strong_k:

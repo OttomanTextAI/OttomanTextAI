@@ -1765,16 +1765,22 @@ def _preprocess_image(
 
 
     faint = stages.params("faint_ink", pipeline_parameters["faint_ink"])
-    if faint["method"] == "guarded" and stages.enabled("faint_ink", True):
+    local_threshold_config = dict(stages.params("local_threshold", pipeline_parameters["local_threshold"]))
+    binary = stages.enabled("threshold", profile_config["threshold_enabled"])
+    want_map = binary and local_threshold_config["method"] == "trust"
+    enhance = faint["method"] == "guarded" and stages.enabled("faint_ink", True)
+    confidence = None
+    if enhance or want_map:
         t = time.perf_counter()
         source = text_region_image
         if source.ndim == 3 and source.shape[2] != 3:
             source = convert_to_grayscale(source)
-        line_cleaned_image, _ = recover(line_cleaned_image, source=source, gain=faint["gain"])
-        perf_log("faint_ink", time.perf_counter()-t, **faint)
+        line_cleaned_image, confidence = recover(line_cleaned_image, source=source,
+            gain=faint["gain"] if enhance else 0, confidence_map=want_map)
+        perf_log("faint_ink", time.perf_counter()-t, confidence_map=want_map, **faint)
         debug_log("[DEBUG] faint ink:", faint, flush=True)
 
-    if not stages.enabled("threshold", profile_config["threshold_enabled"]):
+    if not binary:
         return line_cleaned_image
 
     # -----------------------------------------
@@ -1785,14 +1791,10 @@ def _preprocess_image(
     save_debug_image(f"{normalized_profile}_00_before_threshold", line_cleaned_image)
     t = time.perf_counter()
 
-    local_threshold_config = stages.params(
-        "local_threshold",
-        pipeline_parameters["local_threshold"],
-    )
-
     if local_threshold_config["method"] != "none":
         binary_image, threshold_info = apply_local_threshold(
             line_cleaned_image,
+            confidence=confidence,
             **local_threshold_config,
         )
         debug_log("[DEBUG] local threshold:", threshold_info, flush=True)
