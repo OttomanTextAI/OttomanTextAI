@@ -18,8 +18,8 @@ Modules:
                  (needs OpenCV; import synthetic_ocr.augment explicitly)
   charsets       Ottoman character groups used for font coverage
   font_report    per-font coverage, joining, ligature and RTL measurements
-
-Output formats (ALTO / .gt.txt) are deliberately not part of this package yet.
+  export         page PNG + ALTO XML and line PNG + .gt.txt, text kept unchanged
+  export_check   checks exported files by reading them back from disk
 """
 
 from .config import FontSpec, NormalizationConfig, RenderConfig, SyntheticOCRConfig, load_config

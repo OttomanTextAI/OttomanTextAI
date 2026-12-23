@@ -8,10 +8,12 @@ bağlı olarak hafif bozulmalar (augmentation) uygulanır.
 Durum: altyapı ve test örnekleri hazır. Gerçek eğitim verisi henüz
 üretilmiyor. Şunlar OCR sorumlusuyla kesinleşene kadar bekliyor:
 
-- Unicode normalizasyon kuralları (`normalization.char_map` şimdilik boş),
-- metin havuzu,
-- ALTO çıktı biçimi,
+- doğrulanmış metin havuzu ile test ve validation metinleri (sızıntı kontrolü bunlarsız yapılamaz),
+- baz model NFD ile eğitildiği için eğitimde `ketos train -u NFD` kullanılıp kullanılmayacağı,
 - pilot veri üretimi.
+
+Varsayılan ham metin modu korunur. Dışa aktarma NFC/NFD, harf eşleme
+veya silme yapmaz. Çıktı biçimleri aşağıda "Dışa aktarma" bölümündedir.
 
 Mevcut OCR eğitim, inference ve görüntü iyileştirme modülleri bu çalışmada
 değiştirilmedi.
@@ -126,10 +128,42 @@ python scripts/synthetic_ocr/augment_preview.py
 - `preview_plain.png`: aynı görüntü, çizgisiz,
 - `metadata.jsonl` ve `rejected.jsonl`.
 
+## Dışa aktarma
+
+`export.py` aynı satırları iki biçimde yazar:
+
+- sayfa PNG + ALTO 4.4 XML: satır kutusu, polygon, `BASELINE` ve satırın tamamını taşıyan tek `String CONTENT`,
+- satır PNG + `.gt.txt`: sayfadaki satır kutusunun aynı pikselleri; UTF-8, BOM ve satır sonu yok.
+
+Baseline görüntüde soldan sağa yazılır; Kraken ters yöndeki baseline'da satırı
+döndürür. Okuma yönü `BASEDIRECTION="rtl"` ile verilir. `export_check.py`
+dosyaları diskten geri okuyup metni kaynakla, geometriyi PNG'deki mürekkeple
+karşılaştırır.
+
+Biçim doğrulama paketi (10 geçici satır, **eğitim verisi değildir**):
+
+```bash
+python scripts/synthetic_ocr/build_format_samples.py
+```
+
+- Satırlar ve kaynakları `configs/synthetic_ocr_format_samples.yaml` dosyasındadır; transkripsiyonları doğrulanmamıştır.
+- Çıktı `data/processed/synthetic_ocr/` altına klasör ve ZIP olarak gider.
+- `--xsd alto-4-4.xsd --xlink xlink.xsd` resmî şema kontrolünü ekler (lxml gerekir). Şemalar: `https://www.loc.gov/standards/alto/v4/alto-4-4.xsd`, `http://www.loc.gov/standards/xlink/xlink.xsd`.
+- Kraken kontrolü ayrı çalışır; Kraken kurulu ortamda `check_kraken.py` raporu üretilir, sonra pakete eklenir:
+
+```bash
+python scripts/synthetic_ocr/check_kraken.py --samples data/processed/synthetic_ocr/osmanlica_sentetik_format_ornegi_v1 --model models/base/ottoman_best.mlmodel --out kraken_check.json
+python scripts/synthetic_ocr/build_format_samples.py --kraken-check kraken_check.json
+```
+
+`--model` isteğe bağlıdır; baz modelle bir epoch'luk eğitim denemesi yapar.
+Rapor başka dosyalardan üretilmişse reddedilir. Rapor yoksa README uyumluluğun
+doğrulanmadığını yazar.
+
 ## Testler
 
 ```bash
-python -m pytest tests/test_synthetic_ocr.py tests/test_synthetic_ocr_validation.py tests/test_synthetic_ocr_augment.py
+python -m pytest tests/test_synthetic_ocr.py tests/test_synthetic_ocr_validation.py tests/test_synthetic_ocr_augment.py tests/test_synthetic_ocr_export.py
 SYNTHETIC_OCR_TEST_FONT=data/raw/fonts/aref_ruqaa/ArefRuqaa-Regular.ttf python -m pytest tests/test_synthetic_ocr.py
 ```
 
@@ -144,6 +178,10 @@ SYNTHETIC_OCR_TEST_FONT=data/raw/fonts/aref_ruqaa/ArefRuqaa-Regular.ttf python -
   - seviye sınırları,
   - eğiklikte baseline ve çokgen dönüşümü,
   - sonradan kontroller.
+- `test_synthetic_ocr_export.py`:
+  - metnin iki biçimde de bire bir korunması,
+  - ALTO geometrisi ve bozulmuş dosyaların yakalanması,
+  - RTL sırası ve paket içeriği.
 
 ## Bilinen sınırlar
 
@@ -151,4 +189,8 @@ SYNTHETIC_OCR_TEST_FONT=data/raw/fonts/aref_ruqaa/ArefRuqaa-Regular.ttf python -
 - **Font:** yedek font kullanılmaz. Eksik karakterli satırlar o fontla üretilmez.
 - **Konumlandırma:** glifler tam piksel konumlarına yerleştirilir.
 - **Augmentation:** `medium` seviyede örneklerin yaklaşık %5'i kontrollere takılıp reddedilir.
-- **Kraken:** uçtan uca eğitim denemesi henüz yapılmadı.
+- **Kraken:** biçim, Kraken 7.0.2 ile `ketos compile` ve CPU'da bir epoch'luk `ketos train` denemesinde kontrol edildi. GPU'da ve gerçek veriyle eğitim yapılmadı.
+- **Kraken 7.0.2 eğitim davranışı:**
+  - `-q fixed` verilmezse `--epochs` yok sayılır.
+  - Varsayılan RTL sıralaması ZWNJ'yi hedef metinden düşürür.
+  - Baz modelde bileşik `آ` yoktur; `-u NFD` verilmezse yeni sınıf olarak eklenir.
