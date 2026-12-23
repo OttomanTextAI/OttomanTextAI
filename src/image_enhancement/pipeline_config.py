@@ -241,7 +241,7 @@ STAGES: dict[str, dict[str, Validator]] = {
         "refine": _bool,
     },
     "local_threshold": {
-        "method": _choice("none", "gaussian", "sauvola", "wolf", "hysteresis", "hybrid", "multi", "trust"),
+        "method": _choice("none", "gaussian", "sauvola", "wolf", "hysteresis", "hybrid", "multi", "trust", "regional"),
         "ink_margin": _bounded(_number, 8, 96),
         "window": _odd_block_size,
         "adaptive_window": _bool,

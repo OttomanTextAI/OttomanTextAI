@@ -51,23 +51,27 @@ def binarize(gray, *, confidence=None, margin=24., rows=128, diagnostics=False):
         tile = gray[sl]
         level = _surface(tile, sizes, margin)
         if confidence is not None:
-            # Strict core. Weak pixels need their own dark signal, even
-            # beside an anchor. Detached marks can qualify independently.
-            core = tile < level-48
-            nearby = cv2.dilate(core.astype(np.uint8), np.ones((5, 5), np.uint8))
-            evidence = confidence[sl]
-            paired = evidence.copy()
-            for radius in range(1, 5):
-                ends = np.zeros((1, radius*2+1), np.uint8)
-                ends[0, [0, -1]] = 1
-                for kernel in (ends, ends.T):
-                    cv2.max(paired, cv2.erode(evidence, kernel, borderValue=0), dst=paired)
-            trust = paired.astype(np.float32)/255
-            penalty = (1-trust)*(56-16*nearby.astype(np.float32))
-            level += 10*trust - penalty
-            # Even a supported gap needs local darkness.
-            level = np.minimum(level, cv2.blur(tile, (sizes[-1],)*2).astype(np.float32)-5)
+            level = _trusted(tile, level, confidence[sl], sizes)
         result[y:y+rows] = cv2.compare(tile[band].astype(np.float32), level[band], cv2.CMP_GE)
         if diagnostics:
             surface[y:y+rows] = np.clip(np.ceil(level[band]), 0, 255)
     return result, sizes, surface
+
+
+def _trusted(tile, level, evidence, sizes):
+    # Strict core. Weak pixels need their own dark signal, even
+    # beside an anchor. Detached marks can qualify independently.
+    core = tile < level-48
+    nearby = cv2.dilate(core.astype(np.uint8), np.ones((5, 5), np.uint8))
+    paired = evidence.copy()
+    for radius in range(1, 5):
+        ends = np.zeros((1, radius*2+1), np.uint8)
+        ends[0, [0, -1]] = 1
+        for kernel in (ends, ends.T):
+            cv2.max(paired, cv2.erode(evidence, kernel, borderValue=0), dst=paired)
+    trust = paired.astype(np.float32)/255
+    penalty = (1-trust)*(56-16*nearby.astype(np.float32))
+    level += 10*trust - penalty
+    # Even a supported gap needs local darkness.
+    level = np.minimum(level, cv2.blur(tile, (sizes[-1],)*2).astype(np.float32)-5)
+    return level

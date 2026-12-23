@@ -1767,7 +1767,7 @@ def _preprocess_image(
     faint = stages.params("faint_ink", pipeline_parameters["faint_ink"])
     local_threshold_config = dict(stages.params("local_threshold", pipeline_parameters["local_threshold"]))
     binary = stages.enabled("threshold", profile_config["threshold_enabled"])
-    want_map = binary and local_threshold_config["method"] == "trust"
+    want_map = binary and local_threshold_config["method"] in ("trust", "regional")
     enhance = faint["method"] == "guarded" and stages.enabled("faint_ink", True)
     confidence = None
     if enhance or want_map:
@@ -1791,7 +1791,14 @@ def _preprocess_image(
     save_debug_image(f"{normalized_profile}_00_before_threshold", line_cleaned_image)
     t = time.perf_counter()
 
-    if local_threshold_config["method"] != "none":
+    if local_threshold_config["method"] == "regional":
+        from .regional_ink import fuse
+        decisions = fuse(line_cleaned_image, source, confidence,
+                         margin=local_threshold_config["ink_margin"], uncertainty=True)
+        binary_image = decisions["E6"]
+        save_debug_image(f"{normalized_profile}_regional_uncertain", decisions["uncertain"])
+        del decisions, confidence
+    elif local_threshold_config["method"] != "none":
         binary_image, threshold_info = apply_local_threshold(
             line_cleaned_image,
             confidence=confidence,

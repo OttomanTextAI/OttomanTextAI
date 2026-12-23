@@ -202,8 +202,8 @@ pipeline:
   # Local threshold alternatives for evaluation only (threshold_local.py).
   # none keeps the profile's Otsu / adaptive threshold.
   local_threshold:
-    method: none                  # none | gaussian | sauvola | wolf | hysteresis | hybrid | multi | trust
-    ink_margin: 24.0              # multi and trust only, in gray levels
+    method: none                  # none | gaussian | sauvola | wolf | hysteresis | hybrid | multi | trust | regional
+    ink_margin: 24.0              # multi, trust and regional, in gray levels
     window: 51                    # fixed window (odd) when adaptive_window is false
     adaptive_window: true         # window from line height and widest stroke
     min_window: 15
