@@ -68,6 +68,7 @@ from src.image_enhancement.background import (
     suppress_stains,
 )
 
+from src.image_enhancement.faint_ink import recover
 from src.image_enhancement.manuscript_filters import correct_illumination, guided_filter
 from src.image_enhancement.background_estimation import (
     DEFAULT_BACKGROUND_OPTIONS,
@@ -1762,6 +1763,16 @@ def _preprocess_image(
             ],
         )
 
+
+    faint = stages.params("faint_ink", pipeline_parameters["faint_ink"])
+    if faint["method"] == "guarded" and stages.enabled("faint_ink", True):
+        t = time.perf_counter()
+        source = text_region_image
+        if source.ndim == 3 and source.shape[2] != 3:
+            source = convert_to_grayscale(source)
+        line_cleaned_image, _ = recover(line_cleaned_image, source=source, gain=faint["gain"])
+        perf_log("faint_ink", time.perf_counter()-t, **faint)
+        debug_log("[DEBUG] faint ink:", faint, flush=True)
 
     if not stages.enabled("threshold", profile_config["threshold_enabled"]):
         return line_cleaned_image

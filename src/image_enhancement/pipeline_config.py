@@ -43,6 +43,7 @@ DEFAULT_PIPELINE_PARAMETERS: dict[str, dict[str, Any]] = {
         "long_artifact_horizontal_ratio": 0.18,
         "long_artifact_vertical_ratio": 0.12,
     },
+    "faint_ink": {"method": "none", "gain": 1.3},
     "faint_text_recovery": {"block_size": 31, "constant": 3.0},
     "fold_line_removal": {
         "horizontal_ratio": 0.18,
@@ -345,6 +346,7 @@ STAGES: dict[str, dict[str, Validator]] = {
         "line_thickness": _positive_int,
     },
     "threshold": {"method": _threshold_method, "block_size": _odd_block_size, "constant": _number},
+    "faint_ink": {"method": _choice("none", "guarded"), "gain": _bounded(_number, 0, 2)},
     "faint_text_recovery": {"block_size": _odd_block_size, "constant": _number},
     "fold_line_removal": {
         "horizontal_ratio": _ratio,

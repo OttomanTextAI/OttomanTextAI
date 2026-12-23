@@ -141,6 +141,9 @@ pipeline:
     mask_padding: 1
     long_artifact_horizontal_ratio: 0.18
     long_artifact_vertical_ratio: 0.12
+  faint_ink:
+    method: none  # none | guarded, before thresholding
+    gain: 1.3
   faint_text_recovery:
     block_size: 31
     constant: 3.0
