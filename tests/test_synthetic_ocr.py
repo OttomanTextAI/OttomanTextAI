@@ -35,6 +35,19 @@ from src.synthetic_ocr import (  # noqa: E402
     load_config,
     normalize_text,
 )
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("\u064a\u0649\u0643", "\u06cc\u06cc\u06a9"),
+    ("\u0627\u0653\u0622", "\u0627\u0653\u0622"),
+    (" \tي\u200cك  ـَ۱۲۳!\n", " \tی\u200cک  ـَ۱۲۳!\n"),
+])
+def test_ottoman_training_profile(source, expected):
+    path = Path(__file__).resolve().parents[1] / "configs/synthetic_ocr_ottoman_training.yaml"
+    profile = load_config(path).normalization
+    assert normalize_text(source, profile) == expected
+    assert normalize_text(expected, profile) == expected
+    assert normalize_text(source) == source.strip()
 from src.synthetic_ocr.bidi import BidiError, resolve_levels, split_runs, visual_runs  # noqa: E402
 
 OTTOMAN_LETTERS = "\u067e\u0686\u0698\u06af\u06ad\u06a9\u06cc"  # پ چ ژ گ ڭ ک ی

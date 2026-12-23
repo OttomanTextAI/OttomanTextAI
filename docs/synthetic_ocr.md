@@ -15,6 +15,25 @@ Durum: altyapı ve test örnekleri hazır. Gerçek eğitim verisi henüz
 Varsayılan ham metin modu korunur. Dışa aktarma NFC/NFD, harf eşleme
 veya silme yapmaz. Çıktı biçimleri aşağıda "Dışa aktarma" bölümündedir.
 
+### Osmanlıca eğitim profili
+
+Profil yalnızca açıkça seçildiğinde uygulanır. U+064A ve U+0649 → U+06CC,
+U+0643 → U+06A9. NFC/NFD uygulanmaz. ZWNJ, boşluklar ve diğer karakterler
+korunur. Mevcut bidi kontrolü ve sunum biçimi doğrulamaları geçerlidir.
+
+```python
+from src.synthetic_ocr import LineRenderer, load_config
+
+profile = load_config("configs/synthetic_ocr_ottoman_training.yaml").normalization
+renderer = LineRenderer(normalization=profile)
+```
+
+Görüntü ve etiketin eşleşmesi için çizim sonucundaki `result.text` kullanılmalıdır.
+`python scripts/synthetic_ocr/compare_amiri.py` ham biçimleri karşılaştırır ve
+`data/processed/synthetic_ocr/amiri_yeh.png` dosyasını oluşturur.
+Amiri Regular 1.003 ile U+0649 → U+06CC dönüşümü yek ve meyl örneklerinde
+alta iki nokta ekler. Tek başına ve Ali sonunda pikseller aynıdır.
+
 Mevcut OCR eğitim, inference ve görüntü iyileştirme modülleri bu çalışmada
 değiştirilmedi.
 
