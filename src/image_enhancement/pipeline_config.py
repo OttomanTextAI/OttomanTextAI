@@ -192,6 +192,13 @@ def _at_least_one(name, value):
     _check(value >= 1, ValueError, f"{name} must be at least 1.")
 
 
+def _bounded(check_type, low, high):
+    def check(name, value):
+        check_type(name, value)
+        _check(low <= value <= high, ValueError, f"{name} must be in [{low}, {high}].")
+    return check
+
+
 def _choice(*options):
     def validate(name, value):
         _check(isinstance(value, str), TypeError, f"{name} must be a string.")
@@ -265,13 +272,22 @@ STAGES: dict[str, dict[str, Validator]] = {
         "long_artifact_vertical_ratio": _ratio,
     },
     "denoise": {
+        "method": _choice("bilateral", "guided", "guided_ink"),
+        "radius": _bounded(_positive_int, 1, 32),
+        "epsilon": _bounded(_positive_number, 0.001, 65025),
+        "adaptive_radius": _bool,
+        "ink_delta": _bounded(_positive_number, 1, 255),
         "diameter": _positive_int,
         "sigma_color": _positive_number,
         "sigma_space": _positive_number,
     },
     "background_normalization": {
         "kernel_size": _positive_int,
-        "method": _choice("gaussian", "morph_close", "median"),
+        "method": _choice("gaussian", "morph_close", "median", "ink_illumination"),
+        "max_side": _bounded(_positive_int, 64, 1536),
+        "max_gain": _bounded(_positive_number, 1, 2),
+        "ink_delta": _bounded(_positive_number, 1, 255),
+        "min_support": _bounded(_positive_number, 0.01, 0.95),
         "adaptive_kernel": _bool,
         "resolution_ratio": _positive_number,
         "stroke_width_factor": _positive_number,

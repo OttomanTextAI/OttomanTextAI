@@ -68,6 +68,7 @@ from src.image_enhancement.background import (
     suppress_stains,
 )
 
+from src.image_enhancement.manuscript_filters import correct_illumination, guided_filter
 from src.image_enhancement.background_estimation import (
     DEFAULT_BACKGROUND_OPTIONS,
     normalize_background_estimated,
@@ -1205,6 +1206,7 @@ def _preprocess_image(
         **enhancement_config["denoise"],
         **profile_config.get("denoise", {}),
     })
+    validate_stage_parameters("denoise", denoise_config)
 
     clahe_config = stages.params("clahe", {
         "method": "clahe",
@@ -1574,7 +1576,10 @@ def _preprocess_image(
             text_region_image
         )
 
-    if stages.enabled("denoise", True):
+    denoise_method = denoise_config.get("method", "bilateral")
+    if not stages.enabled("denoise", True):
+        denoised_image = grayscale_image.copy()
+    elif denoise_method == "bilateral":
         denoised_image = reduce_noise(
             grayscale_image,
             diameter=denoise_config["diameter"],
@@ -1582,7 +1587,14 @@ def _preprocess_image(
             sigma_space=denoise_config["sigma_space"],
         )
     else:
-        denoised_image = grayscale_image.copy()
+        t = time.perf_counter()
+        denoised_image, info = guided_filter(
+            grayscale_image, protected=denoise_method == "guided_ink",
+            **{k: denoise_config[k] for k in ("radius", "epsilon", "adaptive_radius", "ink_delta")
+               if k in denoise_config},
+        )
+        perf_log("denoise", time.perf_counter() - t, method=denoise_method, **info)
+        debug_log("[DEBUG] denoise:", info, flush=True)
 
     del grayscale_image
 
@@ -1596,7 +1608,14 @@ def _preprocess_image(
         background_method = background_config.get("method", "gaussian")
         adaptive_background_kernel = background_config.get("adaptive_kernel", False)
 
-        if background_method == "gaussian" and not adaptive_background_kernel:
+        if background_method == "ink_illumination":
+            normalized_image, info = correct_illumination(
+                denoised_image,
+                **{k: background_config[k] for k in ("max_side", "max_gain", "ink_delta", "min_support")
+                   if k in background_config},
+            )
+            debug_log("[DEBUG] illumination:", info, flush=True)
+        elif background_method == "gaussian" and not adaptive_background_kernel:
             normalized_image = normalize_background(
                 denoised_image,
                 kernel_size=background_config[

@@ -3,6 +3,11 @@ orientation:
   
 enhancement:
   denoise:
+    method: bilateral          # bilateral | guided | guided_ink
+    radius: 4                  # box width 2r+1
+    epsilon: 64.0              # squared 8-bit intensity
+    adaptive_radius: false
+    ink_delta: 12.0
     diameter: 5
     sigma_color: 30.0
     sigma_space: 30.0
@@ -12,7 +17,11 @@ enhancement:
     # Alternatives for evaluation only (background_estimation.py). The
     # production default stays the Gaussian blur with the fixed kernel above
     # until real documents and CER are evaluated.
-    method: gaussian            # gaussian | morph_close | median
+    method: gaussian            # gaussian | morph_close | median | ink_illumination
+    max_side: 640               # ink_illumination working grid
+    max_gain: 1.45
+    ink_delta: 12.0
+    min_support: 0.18
     adaptive_kernel: false      # true: kernel from image size and stroke width
     resolution_ratio: 0.05      # adaptive: kernel >= this share of the short side
     stroke_width_factor: 3.0    # adaptive: kernel >= factor * widest stroke
