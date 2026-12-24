@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+from src.image_enhancement.debug import save_debug_image
+
 from src.image_enhancement.utils import (
     is_grayscale,
     validate_image,
@@ -344,20 +346,11 @@ def detect_diagonal_long_lines(
         artifact_pixels,
     )
 
-    cv2.imwrite(
-        "outputs/debug_diagonal_guide.png",
-        guide_mask,
-    )
+    save_debug_image("line_removal_diagonal_guide", guide_mask)
 
-    cv2.imwrite(
-        "outputs/debug_diagonal_corridor.png",
-        diagonal_corridor,
-    )
+    save_debug_image("line_removal_diagonal_corridor", diagonal_corridor)
 
-    cv2.imwrite(
-        "outputs/debug_diagonal_artifact_pixels.png",
-        artifact_pixels,
-    )
+    save_debug_image("line_removal_diagonal_artifact_pixels", artifact_pixels)
 
     return mask
 
@@ -423,10 +416,7 @@ def remove_fold_lines_with_text_protection(
         max_vertical_thickness=12,
     )
 
-    cv2.imwrite(
-        "outputs/debug_component_lines.png",
-        component_line_mask,
-    )
+    save_debug_image("line_removal_component_lines", component_line_mask)
 
     fragmented_vertical_mask = detect_fragmented_vertical_fold(
         binary_image,
@@ -453,22 +443,13 @@ def remove_fold_lines_with_text_protection(
         line_thickness=3,
     )
 
-    cv2.imwrite(
-        "outputs/debug_diagonal_lines.png",
-        diagonal_line_mask,
-    )
+    save_debug_image("line_removal_diagonal_lines", diagonal_line_mask)
 
 
-    cv2.imwrite(
-        "outputs/debug_bottom_artifacts.png",
-        bottom_artifact_mask,
-    )
+    save_debug_image("line_removal_bottom_artifacts", bottom_artifact_mask)
 
 
-    cv2.imwrite(
-        "outputs/debug_fragmented_vertical.png",
-        fragmented_vertical_mask,
-    )
+    save_debug_image("line_removal_fragmented_vertical", fragmented_vertical_mask)
 
     horizontal_length = max(
         30,
@@ -580,15 +561,9 @@ def remove_fold_lines_with_text_protection(
         iterations=1,
     )
 
-    cv2.imwrite(
-        "outputs/debug_safe_diagonal_lines.png",
-        safe_diagonal_line_mask,
-    )
+    save_debug_image("line_removal_safe_diagonal_lines", safe_diagonal_line_mask)
 
-    cv2.imwrite(
-        "outputs/debug_safe_diagonal_lines.png",
-        safe_diagonal_line_mask,
-    )
+    save_debug_image("line_removal_safe_diagonal_lines", safe_diagonal_line_mask)
 
     safe_line_mask = cv2.bitwise_or(
         safe_line_mask,
@@ -619,32 +594,17 @@ def remove_fold_lines_with_text_protection(
             safe_bottom_artifact_mask,
         )
 
-    cv2.imwrite(
-        "outputs/debug_safe_bottom_artifacts.png",
-        safe_bottom_artifact_mask,
-    )
+    save_debug_image("line_removal_safe_bottom_artifacts", safe_bottom_artifact_mask)
 
 
 
-    cv2.imwrite(
-        "outputs/debug_horizontal_lines.png",
-        horizontal_lines,
-    )
+    save_debug_image("line_removal_horizontal_lines", horizontal_lines)
 
-    cv2.imwrite(
-        "outputs/debug_vertical_lines.png",
-        vertical_lines,
-    )
+    save_debug_image("line_removal_vertical_lines", vertical_lines)
 
-    cv2.imwrite(
-        "outputs/debug_safe_line_mask.png",
-        safe_line_mask,
-    )
+    save_debug_image("line_removal_safe_line_mask", safe_line_mask)
 
-    cv2.imwrite(
-        "outputs/debug_binary_before_fold.png",
-        binary_image,
-    )
+    save_debug_image("line_removal_binary_before_fold", binary_image)
 
     result = binary_image.copy()
 
@@ -652,10 +612,7 @@ def remove_fold_lines_with_text_protection(
         safe_line_mask > 0
     ] = 255
 
-    cv2.imwrite(
-        "outputs/debug_after_fold_removal.png",
-        result,
-    )
+    save_debug_image("line_removal_after_fold_removal", result)
     return result
 
 def detect_fold_line_components(

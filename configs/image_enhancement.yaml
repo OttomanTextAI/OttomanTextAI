@@ -3,17 +3,47 @@ orientation:
   
 enhancement:
   denoise:
+    method: bilateral          # bilateral | guided | guided_ink
+    radius: 4                  # box width 2r+1
+    epsilon: 64.0              # squared 8-bit intensity
+    adaptive_radius: false
+    ink_delta: 12.0
     diameter: 5
     sigma_color: 30.0
     sigma_space: 30.0
 
   background_normalization:
     kernel_size: 31
+    # Alternatives for evaluation only (background_estimation.py). The
+    # production default stays the Gaussian blur with the fixed kernel above
+    # until real documents and CER are evaluated.
+    method: gaussian            # gaussian | morph_close | median | ink_illumination
+    max_side: 640               # ink_illumination working grid
+    max_gain: 1.45
+    ink_delta: 12.0
+    min_support: 0.18
+    adaptive_kernel: false      # true: kernel from image size and stroke width
+    resolution_ratio: 0.05      # adaptive: kernel >= this share of the short side
+    stroke_width_factor: 3.0    # adaptive: kernel >= factor * widest stroke
+    max_kernel_ratio: 0.5       # adaptive: kernel <= this share of the short side
+    working_max_kernel: 31      # larger kernels run on a downscaled copy
 
   stain_suppression:
     kernel_size: 31
+    # Off in every profile. Alternatives for evaluation only
+    # (stain_removal.py); the remaining options have code defaults.
+    #   legacy  closing with kernel_size, then division (unchanged)
+    #   masked  grey only: background interpolated around sharp marks,
+    #           soft-edged stains are divided away
+    #   lab     masked plus colour: stain-coloured marks are background,
+    #           coloured headings are darkened by their chroma difference
+    method: legacy
 
   clahe:
+    # clahe (unchanged) | background_stretch: division by the masked paper
+    # background, paper noise to white, faint ink stretched
+    # (contrast_stretch.py). Evaluation only.
+    method: clahe
     clip_limit: 2.0
     tile_grid_size:
       - 8
@@ -53,6 +83,11 @@ enhancement:
     foreground_gain: 1.3
     edge_threshold: 12
     connectivity_kernel_size: 5
+    # Off in every profile. legacy (the options above, unchanged) |
+    # classify: light marks with soft edges are removed only when they are
+    # clearly lighter and softer than the front ink, otherwise nothing is
+    # removed (bleed_through_classify.py). Evaluation only.
+    method: legacy
   
   line_removal:
     enabled: false
@@ -84,6 +119,108 @@ threshold:
   adaptive:
     block_size: 51
     constant: 8
+
+# Values formerly written inline in src/image_enhancement/preprocess.py.
+# Defaults live in src/image_enhancement/pipeline_config.py and are equal to
+# these, so removing a key here does not change the output.
+pipeline:
+  auto_selection:
+    preview_max_long_edge: 1100   # auto mode scores candidates on this preview
+    # legacy: similarity to an Otsu threshold of the input (default).
+    # quality: ground-truth-free quality score (src/image_enhancement/auto_quality.py),
+    # ties and low confidence decided by the legacy score / the fallback.
+    method: legacy
+    min_quality: 0.6              # quality: below this, use the fallback
+    tie_margin: 0.005             # quality: candidates this close are tied
+    fallback: legacy              # quality: legacy or a profile name
+    prescreen_max_long_edge: 0    # quality: >0 scores candidates on a smaller preview first
+    prescreen_margin: 0.12        # quality: prescreen drops candidates this far below the best
+  upscale:
+    max_width: 1000               # upscaling profiles only upscale narrower images
+  text_protection:                # printed-degraded: protected text mask
+    mask_padding: 1
+    long_artifact_horizontal_ratio: 0.18
+    long_artifact_vertical_ratio: 0.12
+  faint_ink:
+    method: none  # none | guarded, before thresholding
+    gain: 1.3
+  faint_text_recovery:
+    block_size: 31
+    constant: 3.0
+  fold_line_removal:
+    horizontal_ratio: 0.18
+    vertical_ratio: 0.12
+    protection_dilation: 0
+    # legacy: every long run is removed (default; also cuts baselines and
+    # kashida strokes). geometric: a candidate is a fold only if it spans
+    # min_fold_ratio of the text block, reaches margin_ratio line heights
+    # into the margin, lies outside the text lines or (vertical) runs
+    # straight through text lines; strokes crossing a fold are kept
+    # (fold_lines.py). Evaluation only.
+    method: legacy
+    min_fold_ratio: 0.6
+    margin_ratio: 1.0
+    max_straight_deviation: 1.5
+    junction_reach: 3
+    touch_run_factor: 2.0
+  # luminance: cv2 BGR2GRAY (default). colour_contrast: sharp marks of a
+  # colour other than the paper (rubrics, faded headings) are darkened by
+  # their chroma difference, stains are not. Evaluation only.
+  grayscale:
+    method: luminance
+    colour_gain: 8.0
+    chroma_contrast: 8.0
+  text_restoration:
+    darkness_percentile: 40.0
+  speckle_removal_v4:
+    max_speckle_area: 20
+    text_protection_margin: 3
+    # area: fixed area + protection margin (v4, production default).
+    # contextual: stroke width, line geometry, shape, ink density and
+    # nearby text decide (contextual_speckle.py); for evaluation only.
+    method: area
+    reference_stroke_width: 4.0   # contextual: area limits scale with (stroke / this)^2
+    min_component_area: 3         # contextual: smaller components are noise
+    neighbourhood_width: 0.6      # contextual: text search window, in line heights
+    neighbourhood_height: 1.1
+    line_band_margin: 0.5         # contextual: widening of text rows, in line heights
+    min_fill_ratio: 0.3           # contextual: shape of dots / harakat
+    max_aspect_ratio: 4.0
+    min_relative_darkness: 0.65   # contextual: 0 = local paper, 1 = local text ink
+  dewarp:
+    method: none                 # none | guarded, after global geometry
+    min_confidence: 0.72
+
+  # Deskew alternative for evaluation only (deskew_robust.py). legacy keeps
+  # deskew_image() unchanged. (The top-level "deskew:" section below is
+  # not read by the code.)
+  deskew:
+    method: legacy                # legacy | robust
+    estimator: auto               # robust: auto | contour | projection
+    min_angle: 0.3                # robust: no rotation below this angle (degrees)
+    canvas: expand                # robust: expand (no cropping) | same
+    fill: paper                   # robust: paper colour | white corners
+    min_confidence: 0.5           # robust: below this an estimate is not trusted
+    max_angle: 15.0               # robust: search range (degrees)
+    refine: true                  # robust: refine the contour angle with the projection profile
+  # Local threshold alternatives for evaluation only (threshold_local.py).
+  # none keeps the profile's Otsu / adaptive threshold.
+  local_threshold:
+    method: none                  # none | gaussian | sauvola | wolf | hysteresis | hybrid | multi | trust | regional
+    ink_margin: 24.0              # multi, trust and regional, in gray levels
+    window: 51                    # fixed window (odd) when adaptive_window is false
+    adaptive_window: true         # window from line height and widest stroke
+    min_window: 15
+    line_factor: 1.5              # window >= factor * line height
+    stroke_factor: 3.0            # window >= factor * widest stroke
+    max_window_ratio: 0.5         # window <= share of the short side
+    constant: 10.0                # gaussian / hybrid: value subtracted from the local mean
+    sauvola_k: 0.2
+    sauvola_r: 128.0
+    wolf_k: 0.5
+    hysteresis_strong_k: 0.3      # strict threshold: certain ink
+    hysteresis_weak_k: 0.05       # lenient threshold: kept when connected to certain ink
+    hysteresis_contrast: 0.0      # >0: also certain ink this many grey levels below the local mean
 
 deskew:
   minimum_text_line_count: 2

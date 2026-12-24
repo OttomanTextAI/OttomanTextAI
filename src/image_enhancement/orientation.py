@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+from src.image_enhancement.debug import debug_log
+
 from src.image_enhancement.text_region import (
     detect_text_regions,
 )
@@ -495,7 +497,7 @@ def correct_document_orientation(
     )
 
 
-    print(
+    debug_log(
         "[ORIENTATION SCORES]",
         {
             angle: round(
@@ -507,7 +509,7 @@ def correct_document_orientation(
         flush=True,
     )
 
-    print(
+    debug_log(
         "[ORIENTATION AXIS]",
         {
             "0/180": round(
@@ -526,7 +528,7 @@ def correct_document_orientation(
         flush=True,
     )
 
-    print(
+    debug_log(
     "[ORIENTATION DIRECTION]",
     {
         "selected_angle": selected_angle,
@@ -565,7 +567,7 @@ def correct_document_orientation(
     # If even the axis is uncertain, do not rotate.
     if axis_confidence < minimum_axis_confidence:
 
-        print(
+        debug_log(
             "[ORIENTATION] Axis uncertain. "
             "Keeping original orientation.",
             flush=True,
@@ -582,7 +584,7 @@ def correct_document_orientation(
         selected_angle
     ]["image"]
 
-    print(
+    debug_log(
         "[ORIENTATION] selected:",
         selected_angle,
         "degrees",
@@ -590,7 +592,7 @@ def correct_document_orientation(
     )
 
     if direction_confidence < 0.05:
-        print(
+        debug_log(
             "[ORIENTATION] Direction confidence is low; "
             "90/270 or 0/180 distinction is ambiguous.",
             flush=True,

@@ -1,0 +1,407 @@
+{
+  "fixture_version": 1,
+  "opencv": "5.0.0",
+  "numpy": "2.4.6",
+  "fixtures": {
+    "printed_clean": {
+      "input": {
+        "sha256": "5a3981ee03cae1957faf759c465714aec10b89ce4e7d2bb56124c579d14ecd7f",
+        "shape": [
+          480,
+          640,
+          3
+        ],
+        "dtype": "uint8",
+        "binary": false,
+        "foreground_ratio": 0.145628
+      },
+      "outputs": {
+        "printed": {
+          "sha256": "b1db681b99d931cd64cb699d703922108aceafdb47ff11d747a2c11d4aa8fda8",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.145628,
+          "files": {
+            "full": "printed_clean__printed.png"
+          }
+        },
+        "printed-degraded": {
+          "sha256": "ed3d21b978db39bae1fcf3fd6680863b45068d39998bc1184f7efdac4d15dfb4",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.118288,
+          "files": {
+            "full": "printed_clean__printed-degraded.png"
+          }
+        },
+        "delicate": {
+          "sha256": "420411f38184a9b08714735a264796264f55ddb6c2138949210ed8549cc8a03b",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.147468,
+          "files": {
+            "full": "printed_clean__delicate.png"
+          }
+        },
+        "manuscript": {
+          "sha256": "399430ef32b1b409298f4b9f35ccb2c37481f1a69063301df37593f156b19831",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": false,
+          "foreground_ratio": 0.146457,
+          "files": {
+            "ink": "printed_clean__manuscript.ink.png",
+            "small": "printed_clean__manuscript.small.png"
+          }
+        },
+        "auto": {
+          "sha256": "b1db681b99d931cd64cb699d703922108aceafdb47ff11d747a2c11d4aa8fda8",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.145628,
+          "selected_profile": "printed",
+          "same_as_selected_profile": true
+        }
+      }
+    },
+    "printed_degraded": {
+      "input": {
+        "sha256": "d4e6f4aa3ca01409758f5e9a3404221d2a48f6da7ab661bb513a328a6af49a18",
+        "shape": [
+          480,
+          640,
+          3
+        ],
+        "dtype": "uint8",
+        "binary": false,
+        "foreground_ratio": 0.145273
+      },
+      "outputs": {
+        "printed": {
+          "sha256": "304c81e817395952ca5253cef75e96ed7c3e682ec9d9062c8b3a2e827313bbb0",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.145602,
+          "files": {
+            "full": "printed_degraded__printed.png"
+          }
+        },
+        "printed-degraded": {
+          "sha256": "124f9efb7ee1ef6b99baee0b2c57095650dc074c1729dedf156a46928e65fb39",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.14998,
+          "files": {
+            "full": "printed_degraded__printed-degraded.png"
+          }
+        },
+        "delicate": {
+          "sha256": "60a183e923c5343e0401f3011fbc18a3e37509408b6ad081fddeef450c2725f1",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.19326,
+          "files": {
+            "full": "printed_degraded__delicate.png"
+          }
+        },
+        "manuscript": {
+          "sha256": "99b3762dcbad6b50ca153495acef1be50bdeb6f9238a6428ce33cae466e53924",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": false,
+          "foreground_ratio": 0.153412,
+          "files": {
+            "ink": "printed_degraded__manuscript.ink.png",
+            "small": "printed_degraded__manuscript.small.png"
+          }
+        },
+        "auto": {
+          "sha256": "304c81e817395952ca5253cef75e96ed7c3e682ec9d9062c8b3a2e827313bbb0",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.145602,
+          "selected_profile": "printed",
+          "same_as_selected_profile": true
+        }
+      }
+    },
+    "faint": {
+      "input": {
+        "sha256": "797a3d361d57e8067402373abd351b1aac477ca9c91ecfd0a6488d455c9467af",
+        "shape": [
+          480,
+          640,
+          3
+        ],
+        "dtype": "uint8",
+        "binary": false,
+        "foreground_ratio": 0.0
+      },
+      "outputs": {
+        "printed": {
+          "sha256": "1a12b822f245f9753898d5bfbb2a48d4149d384b404c90d64b9a954536d6e246",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.081436,
+          "files": {
+            "full": "faint__printed.png"
+          }
+        },
+        "printed-degraded": {
+          "sha256": "d91cac5406b324322afbb184ef9b0bad44261eaaf144e5f619532b8a4adeabc5",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.079788,
+          "files": {
+            "full": "faint__printed-degraded.png"
+          }
+        },
+        "delicate": {
+          "sha256": "9001bb984598a070af6924fe47ae738e5921edb14469ada4f68ff22add3fcdaa",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.091747,
+          "files": {
+            "full": "faint__delicate.png"
+          }
+        },
+        "manuscript": {
+          "sha256": "698dca7d3d7dc33141cbe7281a63dc6525516386a96f8168ae2fc122f853d163",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": false,
+          "foreground_ratio": 0.045882,
+          "files": {
+            "ink": "faint__manuscript.ink.png",
+            "small": "faint__manuscript.small.png"
+          }
+        },
+        "auto": {
+          "sha256": "1a12b822f245f9753898d5bfbb2a48d4149d384b404c90d64b9a954536d6e246",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.081436,
+          "selected_profile": "printed",
+          "same_as_selected_profile": true
+        }
+      }
+    },
+    "manuscript": {
+      "input": {
+        "sha256": "2b82034c8c7f747c3798449e5c8247ad3972ae972e3f0724466dfc560dd38a78",
+        "shape": [
+          480,
+          640,
+          3
+        ],
+        "dtype": "uint8",
+        "binary": false,
+        "foreground_ratio": 0.089701
+      },
+      "outputs": {
+        "printed": {
+          "sha256": "002682d29de13d3cee663303cb2848cd6bc76d3a517cc92f802ecd152d8896e0",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.089701,
+          "files": {
+            "full": "manuscript__printed.png"
+          }
+        },
+        "printed-degraded": {
+          "sha256": "8b2b9b4069c3766f976b0ad8704f1b36f8155b655c574ba9d526ffdbbad8bed1",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.089378,
+          "files": {
+            "full": "manuscript__printed-degraded.png"
+          }
+        },
+        "delicate": {
+          "sha256": "a8fa61fdb8113cc4b87d116dba2c619bbe9e81b3b1c6e276629e3872b2a4ed67",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.1025,
+          "files": {
+            "full": "manuscript__delicate.png"
+          }
+        },
+        "manuscript": {
+          "sha256": "c5441109dc1fb5408848b2c2c571c9e001933cd9bde3726bac929447d7b97548",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": false,
+          "foreground_ratio": 0.091672,
+          "files": {
+            "ink": "manuscript__manuscript.ink.png",
+            "small": "manuscript__manuscript.small.png"
+          }
+        },
+        "auto": {
+          "sha256": "002682d29de13d3cee663303cb2848cd6bc76d3a517cc92f802ecd152d8896e0",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.089701,
+          "selected_profile": "printed",
+          "same_as_selected_profile": true
+        }
+      }
+    },
+    "skewed": {
+      "input": {
+        "sha256": "f244f5e6ddfae3ef5285184f129b9435d4c1674f497f44176ce52c66d6d2523b",
+        "shape": [
+          480,
+          640,
+          3
+        ],
+        "dtype": "uint8",
+        "binary": false,
+        "foreground_ratio": 0.144111
+      },
+      "outputs": {
+        "printed": {
+          "sha256": "8ecffde390e6871f57089935cd182fce783bb92e07efa5d0aba79456550f3c80",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.14651,
+          "files": {
+            "full": "skewed__printed.png"
+          }
+        },
+        "printed-degraded": {
+          "sha256": "f4fcc89bd943c0ecd04cc55ca5665270a47a5a6f2a3686554afe23e85f8e2d29",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.124046,
+          "files": {
+            "full": "skewed__printed-degraded.png"
+          }
+        },
+        "delicate": {
+          "sha256": "65264e62baa1876a9ed1c59515f7b2bad3606ff2689cd283582094bf29b97304",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.151139,
+          "files": {
+            "full": "skewed__delicate.png"
+          }
+        },
+        "manuscript": {
+          "sha256": "b5b8b926fea451218b6762e1c6b837bbd55e73022b12d6663a468c72916474fa",
+          "shape": [
+            960,
+            1280
+          ],
+          "dtype": "uint8",
+          "binary": false,
+          "foreground_ratio": 0.14621,
+          "files": {
+            "ink": "skewed__manuscript.ink.png",
+            "small": "skewed__manuscript.small.png"
+          }
+        },
+        "auto": {
+          "sha256": "8ecffde390e6871f57089935cd182fce783bb92e07efa5d0aba79456550f3c80",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "uint8",
+          "binary": true,
+          "foreground_ratio": 0.14651,
+          "selected_profile": "printed",
+          "same_as_selected_profile": true
+        }
+      }
+    }
+  }
+}

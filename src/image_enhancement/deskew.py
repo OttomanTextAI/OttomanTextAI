@@ -5,6 +5,7 @@ import numpy as np
 
 from src.image_enhancement.enhance import convert_to_grayscale
 from src.image_enhancement.utils import validate_image
+from src.image_enhancement.geometry_trace import record
 
 _MINIMUM_TEXT_LINE_COUNT = 2
 _MINIMUM_ASPECT_RATIO = 1.5
@@ -133,6 +134,7 @@ def deskew_image(
     else:
         rotated_image[valid_mask == 0] = 255
 
+    record(rotation_matrix)
     return rotated_image
 
 def _compute_rotation_matrix(

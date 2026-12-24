@@ -1,0 +1,76 @@
+# OCR evaluation of image-enhancement pipelines
+# (scripts/image_enhancement/evaluate_ocr.py).
+#
+# Evaluation only: the fixed test set must not be used to tune parameters.
+# Every pipeline is OCRed with the same Kraken model and segmentation
+# settings (src/ocr_htr/inference.py, base direction R).
+
+ocr:
+  # null: the defaults of src/ocr_htr/inference.py
+  model: null
+  segmentation_model: null
+  base_dir: R
+
+# Pipelines compared on every document.
+#   raw      the input file as it is (no enhancement)
+#   profile  preprocess_image() with a profile (printed, printed-degraded,
+#            delicate, manuscript, auto) and optional stage_overrides
+#            (internal evaluation only, see pipeline_config.py)
+pipelines:
+  - name: raw
+    kind: raw
+  - name: current_auto
+    kind: profile
+    profile: auto
+  - name: auto_quality
+    kind: profile
+    profile: auto
+    stage_overrides:
+      auto_selection: {method: quality}
+  # candidates chosen on synthetic development pages (stage 5); to be judged here
+  - name: printed_stain_lab
+    kind: profile
+    profile: printed
+    stage_overrides:
+      stain_suppression: {enabled: true, method: lab}
+  - name: printed_degraded_fold_speckle
+    kind: profile
+    profile: printed-degraded
+    stage_overrides:
+      fold_line_removal: {method: geometric}
+      speckle_removal_v4: {method: contextual}
+  # the two parts of the combination above, each on its own
+  - name: printed_degraded_fold_geometric
+    kind: profile
+    profile: printed-degraded
+    stage_overrides:
+      fold_line_removal: {method: geometric}
+  - name: printed_degraded_speckle_contextual
+    kind: profile
+    profile: printed-degraded
+    stage_overrides:
+      speckle_removal_v4: {method: contextual}
+  - name: manuscript_stretch
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      clahe: {enabled: true, method: background_stretch}
+  - name: manuscript_stain_lab
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      stain_suppression: {enabled: true, method: lab}
+
+# Text normalization, applied the same way to ground truth and OCR output
+# before CER / WER. Only neutral rules are on. Character mappings (for
+# example kashida, hamza or ya / kaf variants, harakat) are NOT decided here:
+# they need the OCR owner's approval and stay empty until then.
+normalization:
+  unicode_form: NFC          # NFC | NFKC | none
+  strip: true
+  collapse_whitespace: true
+  line_breaks: space         # space | keep
+  remove_tatweel: false      # U+0640; pending approval
+  remove_harakat: false      # U+064B..U+0652, U+0670; pending approval
+  character_map: {}          # {"from": "to"}; pending approval
+  approved_by: null          # set when the rules above are approved
