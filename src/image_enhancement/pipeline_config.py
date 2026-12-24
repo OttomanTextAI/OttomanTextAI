@@ -86,6 +86,7 @@ DEFAULT_PIPELINE_PARAMETERS: dict[str, dict[str, Any]] = {
     # "legacy": deskew_image() unchanged (default). "robust": angle
     # confidence, projection-profile fallback, no rotation below min_angle,
     # expanded canvas, paper-tone fill (deskew_robust.py). Evaluation only.
+    "dewarp": {"method": "none", "min_confidence": 0.72},
     "deskew": {
         "method": "legacy",
         "estimator": "auto",
@@ -230,6 +231,7 @@ STAGES: dict[str, dict[str, Validator]] = {
     },
     "orientation": {},
     "perspective": {},
+    "dewarp": {"method": _choice("none", "guarded"), "min_confidence": _unit_interval},
     "deskew": {
         "method": _choice("legacy", "robust"),
         "estimator": _choice("auto", "contour", "projection"),

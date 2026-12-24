@@ -5,6 +5,7 @@ import numpy as np
 
 from src.image_enhancement.enhance import convert_to_grayscale
 from src.image_enhancement.utils import validate_image
+from src.image_enhancement.geometry_trace import record
 
 # A false-positive here silently crops away real document content before
 # the model ever sees it (e.g. a strong internal edge/column boundary
@@ -73,6 +74,7 @@ def correct_perspective(
         destination_points,
     )
 
+    record(transform_matrix)
     return cv2.warpPerspective(
         image,
         transform_matrix,

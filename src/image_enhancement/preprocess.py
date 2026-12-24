@@ -772,6 +772,30 @@ def _apply_geometry(
         rotation_angle = 0
         orientation_confidence = 0.0
 
+    options = stages.params("dewarp", pipeline_parameters["dewarp"])
+    if options["method"] != "guarded" or not stages.enabled("dewarp", True):
+        return _global_warps(orientation_corrected_image, pipeline_parameters, stages)
+
+    from .geometry_trace import trace
+    from .dewarp import estimate
+    with trace() as matrix:
+        deskewed = _global_warps(orientation_corrected_image, pipeline_parameters, stages)
+    t = time.perf_counter()
+    field = estimate(deskewed, **options)
+    if field.reason == "applied":
+        try:
+            deskewed = field.apply(orientation_corrected_image,
+                                   homography=None if np.array_equal(matrix, np.eye(3)) else matrix)
+        except (ValueError, np.linalg.LinAlgError):
+            field.reason = "unsafe_global"
+    perf_log("dewarp", time.perf_counter()-t, confidence=field.confidence,
+             lines=len(field.lines), decision=field.reason)
+    debug_log("[DEBUG] dewarp:", field.reason, field.confidence, flush=True)
+    save_debug_image("geometry_dewarp", deskewed)
+    return deskewed
+
+
+def _global_warps(orientation_corrected_image, pipeline_parameters, stages):
     if stages.enabled("perspective", True):
         perspective_corrected_image = correct_perspective(
             orientation_corrected_image
@@ -807,7 +831,7 @@ def _apply_geometry(
     return deskewed_image
 
 
-_GEOMETRY_STAGES = ("orientation", "perspective", "deskew")
+_GEOMETRY_STAGES = ("orientation", "perspective", "deskew", "dewarp")
 
 
 def _legacy_auto_choice(

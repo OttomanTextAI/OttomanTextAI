@@ -41,6 +41,7 @@ import numpy as np
 from src.image_enhancement import deskew as legacy
 from src.image_enhancement.enhance import convert_to_grayscale
 from src.image_enhancement.utils import validate_image
+from src.image_enhancement.geometry_trace import record
 
 DEFAULT_ROBUST_DESKEW = {
     "estimator": "auto",
@@ -230,6 +231,7 @@ def rotate_image(image: np.ndarray, angle: float, canvas: str = "expand", fill: 
     valid = cv2.erode(valid, np.ones((3, 3), np.uint8))
     fill_value = np.round(np.asarray(colour)).astype(image.dtype)
     rotated[valid == 0] = fill_value
+    record(matrix)
     return rotated
 
 
