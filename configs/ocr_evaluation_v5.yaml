@@ -1,0 +1,83 @@
+manifest: data/raw/ocr/v5/manifest.json
+reader: models/ocr_htr/v5.mlmodel
+segmenter: models/segmentation/seg_ep17.mlmodel
+cleaner: src/ocr_htr/satir_duzelt.py
+cleaner_sha256: null
+kraken_version: null
+policy: raw
+custom:
+  approved_by: null
+  unicode_form: none
+  strip: false
+  collapse_whitespace: false
+  line_breaks: keep
+  remove_harakat: false
+  remove_tatweel: false
+  remove_punctuation: false
+  remove_zwnj: false
+  character_map: {}
+seed: 42
+bootstrap_min_documents: 20
+bootstrap_samples: 2000
+
+# Keep the manuscript canvas fixed. Only the explicit dewarp may move pixels.
+fixed: &fixed
+  orientation: {enabled: false}
+  perspective: {enabled: false}
+  deskew: {enabled: false}
+  text_region_crop: {enabled: false}
+  upscale: {enabled: false}
+  threshold: {enabled: false}
+e5: &e5
+  <<: *fixed
+  faint_ink: {method: guarded, gain: 1.3}
+binary: &binary
+  <<: *e5
+  threshold: {enabled: true}
+pipelines:
+  - {name: raw, kind: raw}
+  - {name: current_auto, kind: profile, profile: auto}
+  - {name: manuscript_gray, kind: profile, profile: manuscript, stage_overrides: *fixed}
+  - name: illumination
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      <<: *fixed
+      background_normalization: {enabled: true, method: ink_illumination}
+  - name: guided
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      <<: *fixed
+      denoise: {enabled: true, method: guided_ink}
+  - {name: e5, kind: profile, profile: manuscript, stage_overrides: *e5}
+  - name: e5_multi
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      <<: *binary
+      local_threshold: {method: multi, ink_margin: 24.0}
+  - name: e5_trust
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      <<: *binary
+      local_threshold: {method: trust, ink_margin: 24.0}
+  - name: e5_regional
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      <<: *binary
+      local_threshold: {method: regional, ink_margin: 24.0}
+  - name: dewarp
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      <<: *fixed
+      dewarp: {method: guarded, min_confidence: 0.72}
+  - name: dewarp_e5
+    kind: profile
+    profile: manuscript
+    stage_overrides:
+      <<: *e5
+      dewarp: {method: guarded, min_confidence: 0.72}
