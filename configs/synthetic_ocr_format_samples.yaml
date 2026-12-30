@@ -1,0 +1,69 @@
+# Ten temporary lines for the first ALTO / .gt.txt format check.
+#
+# NOT TRAINING DATA. The texts are placeholders taken from this repository and
+# their transcription has not been verified. They are stored character by
+# character as found in the source: no NFC/NFD, no letter mapping, nothing removed.
+# Some contain invisible characters (ZWNJ), so edit only with care.
+
+name: osmanlica_sentetik_format_ornegi_v1
+purpose: format_check_only
+text_status: unverified
+text_source_revision: 3bca778   # revision of app.js the lines were copied from
+
+font: amiri                      # used for both formats
+compare_fonts: [amiri, scheherazade_new]
+
+render:
+  font_size_pt: 12
+  dpi: 300
+  height_mode: ink
+  padding_px: [12, 8, 12, 8]
+
+page:
+  margin: 120
+  line_gap: 36
+  ink_pad: 6
+
+# No augmentation: clean black ink on white paper.
+
+lines:
+  - text: "سونمه‌دن یوردمڭ اوستنده توتن اڭ صوڭ اوجاق"
+    source: "app.js:634"
+    work: "İstiklal Marşı (Mehmet Âkif Ersoy, 1921)"
+    features: "ZWNJ, ڭ, ی"
+  - text: "چاتما قربان اولایم چهره ڭی ای نازلی هلال"
+    source: "app.js:638"
+    work: "İstiklal Marşı (Mehmet Âkif Ersoy, 1921)"
+    features: "ڭ, ی"
+  - text: "كوكره مش سیل كبی‌یم بندمی چیگنر آشارم"
+    source: "app.js:645"
+    work: "İstiklal Marşı (Mehmet Âkif Ersoy, 1921)"
+    features: "ك ile ی aynı satırda, ZWNJ, bileşik آ"
+  - text: "ییرتارم طاغلری انگینلره صیغمام طاشارم"
+    source: "app.js:646"
+    work: "İstiklal Marşı (Mehmet Âkif Ersoy, 1921)"
+    features: "yalnızca ی"
+  - text: "آبگوندور كنبد دوار رنكى بيلمزم"
+    source: "app.js:887"
+    work: "Su Kasidesi (Fuzûlî)"
+    features: "ي ile ى aynı satırda, گ, bileşik آ"
+  - text: "بر گل آچيلمز يوزك تك ويرسه بيك گلزاره صو"
+    source: "app.js:897"
+    work: "Su Kasidesi (Fuzûlî)"
+    features: "ي, گ, ك, bileşik آ"
+  - text: "نشـان همايون اولدر كه بن كه سلطان محمد خانم"
+    source: "app.js:540"
+    work: "app.js örnek belgesi, ferman metni"
+    features: "tatvil (U+0640), ي"
+  - text: "شهر ايچنده سلاح اتمسی نظاماً ممنوع اولديغی معلومدر"
+    source: "app.js:2045"
+    work: "app.js örnek belgesi, ilan metni"
+    features: "ي ile ی aynı satırda, tenvin"
+  - text: "١١ شوال بازار ١٢٧٧ نومرو ٢٥"
+    source: "app.js:1827"
+    work: "Tercümân-ı Ahvâl künye satırı"
+    features: "rakamlar (RTL içinde LTR), satır rakamla başlıyor"
+  - text: "بِسْمِ اللَّهِ"
+    source: "scripts/synthetic_ocr/render_samples.py:harakat"
+    work: "çizim test satırı (besmele başı)"
+    features: "hareke, şedde+fetha sırası NFC sırasından farklı"
